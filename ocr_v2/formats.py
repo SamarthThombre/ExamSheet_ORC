@@ -1,15 +1,18 @@
+# FORMAT B FROZEN — shared with Format A. Changes here affect both formats.
 """
 ocr_v2.formats: Automatic cover-page format identification (Format A, Format B, or UNKNOWN).
 Deterministic, multi-feature classification with strict rejection of negative samples.
 """
 
 from dataclasses import dataclass, field
+import sys
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional
 import cv2
 import numpy as np
 
-TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
+_BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent)))
+TEMPLATE_DIR = _BUNDLE_ROOT / "ocr_v2" / "templates"
 
 
 @dataclass
@@ -38,7 +41,7 @@ class FormatDetector:
         p_gt_b = TEMPLATE_DIR / "tmpl_gt_b.png"
         p_sb_a = TEMPLATE_DIR / "tmpl_subj_a.png"
         p_sb_b = TEMPLATE_DIR / "tmpl_subj_b_left.png"
-        assets_dir = Path(__file__).resolve().parent / "assets"
+        assets_dir = _BUNDLE_ROOT / "ocr_v2" / "assets"
         p_crest = assets_dir / "tmpl_crest_a.png"
         p_hdr_b = assets_dir / "tmpl_hdr_b.png"
 
@@ -102,13 +105,21 @@ class FormatDetector:
                 features={"aspect_ratio": ar},
             )
 
-        # 3. Comb ink and geometry checks
+        # 3. Comb ink and geometry checks (B5: upscale <1600px inputs so 1200px threshold & 7x5 kernel stay calibrated)
         comb_a_score = 0.0
         comb_b_score = 0.0
 
         if img.ndim == 3:
+            img_c = img
+            hc, wc = h, w
+            if w < 1600:
+                sc_c = 1600.0 / float(w)
+                hc = int(round(h * sc_c))
+                wc = 1600
+                img_c = cv2.resize(img, (wc, hc), interpolation=cv2.INTER_LINEAR)
+
             # Check A comb (red ink in Format A comb window)
-            ca = img[int(h * 0.25) : int(h * 0.38), int(w * 0.50) : int(w * 0.99)]
+            ca = img_c[int(hc * 0.25) : int(hc * 0.38), int(wc * 0.50) : int(wc * 0.99)]
             ra, ga, ba = ca[:, :, 2].astype(float), ca[:, :, 1].astype(float), ca[:, :, 0].astype(float)
             ink_a = (ra > 100) & ((ra - ba) > 30)
             ma = ink_a & ((ra - ga) > 0.65 * (ra - ba))
@@ -128,7 +139,7 @@ class FormatDetector:
                         break
 
             # Check B comb (orange ink in Format B comb window)
-            cb = img[int(h * 0.24) : int(h * 0.42), int(w * 0.53) : int(w * 0.99)]
+            cb = img_c[int(hc * 0.24) : int(hc * 0.42), int(wc * 0.53) : int(wc * 0.99)]
             rb, gb, bb = cb[:, :, 2].astype(float), cb[:, :, 1].astype(float), cb[:, :, 0].astype(float)
             ink_b = (rb > 110) & ((rb - bb) > 25)
             mb = ink_b & (gb > 50) & (gb > bb) & ((rb - gb) < 0.62 * (rb - bb))

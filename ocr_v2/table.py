@@ -1,14 +1,16 @@
+# FORMAT B FROZEN — shared with Format A. Changes here affect both formats.
 """
 ocr_v2.table: Dual-anchor table detectors with configuration-driven parameters
 and fast downscaled Hough rotation deskew for Format A and Format B.
 """
 
 from typing import List, Tuple, Dict, Any, Optional
+import sys
 from pathlib import Path
 import cv2
 import numpy as np
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent)))
 
 class DualAnchorTableDetector:
     """
@@ -94,13 +96,19 @@ class DualAnchorTableDetector:
             return [], [], {"status": "UNAVAILABLE", "reason": "MISSING_HEADER_TEMPLATE"}
         th_h, th_w = tmpl_hdr.shape[:2]
         win_hdr_cfg = q_cfg["search_windows"]["header"]
-        win_hdr = deskewed[win_hdr_cfg[0]:win_hdr_cfg[1], win_hdr_cfg[2]:min(w, win_hdr_cfg[3])]
+        if all(isinstance(v, float) and 0.0 <= v <= 1.0 for v in win_hdr_cfg):
+            hy1, hy2 = int(win_hdr_cfg[0] * h), int(win_hdr_cfg[1] * h)
+            hx1, hx2 = int(win_hdr_cfg[2] * w), min(w, int(win_hdr_cfg[3] * w))
+        else:
+            hy1, hy2 = int(win_hdr_cfg[0]), int(win_hdr_cfg[1])
+            hx1, hx2 = int(win_hdr_cfg[2]), min(w, int(win_hdr_cfg[3]))
+        win_hdr = deskewed[hy1:hy2, hx1:hx2]
         res_hdr = cv2.matchTemplate(win_hdr, tmpl_hdr, cv2.TM_CCOEFF_NORMED)
         _, mv_hdr, _, ml_hdr = cv2.minMaxLoc(res_hdr)
         if mv_hdr < q_cfg["thresholds"]["header_min_val"]:
             return [], [], {"status": "UNAVAILABLE", "reason": "HEADER_ANCHOR_NOT_FOUND", "score": float(mv_hdr)}
-        hdr_x = win_hdr_cfg[2] + ml_hdr[0]
-        hdr_y = win_hdr_cfg[0] + ml_hdr[1]
+        hdr_x = hx1 + ml_hdr[0]
+        hdr_y = hy1 + ml_hdr[1]
 
         # 2. Grand Total Anchor
         tmpl_gt = self._get_template(q_cfg["templates"]["grand_total"])

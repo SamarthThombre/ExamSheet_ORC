@@ -1,9 +1,10 @@
 import hashlib
 import json
+import sys
 from pathlib import Path
 from typing import Tuple, Optional
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent)))
 MANIFEST_PATH = PROJECT_ROOT / "models" / "manifest.json"
 
 

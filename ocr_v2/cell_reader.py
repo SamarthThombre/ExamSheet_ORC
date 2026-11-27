@@ -8,6 +8,7 @@ Implements:
 """
 
 import os
+import sys
 import math
 import json
 import re
@@ -16,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent)))
 
 class SharedCellReader:
     """Shared ONNX cell recognition reader with exact PaddleX preprocessing and decoding parity."""
@@ -114,7 +115,7 @@ def is_digit_like_qcell(s: str) -> bool:
         return False
     if re.search(r"[A-Za-z]{2,}", s):
         return False
-    allowed = set("0123456789OoYySs+.:/#- ")
+    allowed = set("0123456789OoYySs+.:/#- \u00b7")
     non_ws = [c for c in s if not c.isspace()]
     if not non_ws:
         return False
@@ -472,9 +473,12 @@ def parse_question_cell_m7(
         "O": "0", "o": "0",
         "Y": "4", "y": "4",
         "S": "5", "s": "5",
-        ":": ".",
+        "I": "1", "l": "1", "|": "1",
+        ":": ".", "\u00b7": ".",
     })
     cleaned = s.translate(trans).strip()
+    if s in ("l", "I", "|") and "UNCERTAIN_READ" not in flags:
+        flags.append("UNCERTAIN_READ")
     cleaned = cleaned.lstrip("T").lstrip("_").strip()
 
     cleaned = re.sub(r"(\.5)[-\.]+$", r"\1", cleaned)
@@ -605,18 +609,23 @@ def check_unreadable_signals(
     h, w = gray.shape[:2]
     inner = gray[int(0.15 * h):int(0.85 * h), int(0.10 * w):int(0.90 * w)]
     std_val = float(np.std(inner)) if inner.size > 0 else 0.0
+    med_val = float(np.median(inner)) if inner.size > 0 else 255.0
+    dark_ink_ratio = float(np.sum(inner < (med_val - 35.0))) / float(max(1, inner.size)) if inner.size > 0 else 0.0
 
     sig_unparse = any(f in ("PARSE_FAILED", "OUT_OF_RANGE", "NON_HALF_MULTIPLE") for f in parse_flags)
     sig_contrast = std_val < min_std
     sig_disagree = (px_val is not None or parsed_val is not None) and (px_val != parsed_val)
     sig_margin = (top2_margin < min_marg) or (conf < (min_conf + 0.05))
+    # B7: Flag 0.0 reads on near-blank / low-ink cells regardless of top2_margin
+    sig_zero_blank = (parsed_val is not None and abs(float(parsed_val)) < 1e-4 and std_val < min_std and dark_ink_ratio < 0.012)
 
     return {
         "empty_or_unparseable": sig_unparse,
         "low_contrast": sig_contrast,
         "decoder_disagree": sig_disagree,
         "low_top2_margin": sig_margin,
-        "combined_flag": sig_unparse or sig_disagree or (sig_contrast and sig_margin) or (conf < min_conf),
+        "zero_on_blank": sig_zero_blank,
+        "combined_flag": sig_unparse or sig_disagree or sig_zero_blank or (sig_contrast and sig_margin) or (conf < min_conf),
     }
 
 

@@ -1,0 +1,97 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller --onedir spec for ExamScan OCR v2."""
+
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+ROOT = Path(SPECPATH).parent
+
+datas = [
+    (str(ROOT / "VERSION"), "."),
+    (str(ROOT / "manifest.json"), "."),
+    (str(ROOT / "configs"), "configs"),
+    (str(ROOT / "ocr_v2" / "assets"), "ocr_v2/assets"),
+    (str(ROOT / "ocr_v2" / "templates"), "ocr_v2/templates"),
+    # Production UI assets only (exclude dev labeler, test PDFs, serve.py)
+    (str(ROOT / "frontend" / "index.html"), "frontend"),
+    (str(ROOT / "frontend" / "app.js"), "frontend"),
+    (str(ROOT / "frontend" / "styles.css"), "frontend"),
+    # Vendored ONNX models & metadata (exclude legacy .pt weights)
+    (str(ROOT / "models" / "best.onnx"), "models"),
+    (str(ROOT / "models" / "checksums.json"), "models"),
+    (str(ROOT / "models" / "manifest.json"), "models"),
+    (str(ROOT / "models" / "registry.json"), "models"),
+    (str(ROOT / "models" / "PP-OCRv6_medium_rec_onnx"), "models/PP-OCRv6_medium_rec_onnx"),
+]
+
+datas += collect_data_files("onnxruntime")
+
+hiddenimports = [
+    "uvicorn.logging",
+    "uvicorn.loops",
+    "uvicorn.loops.auto",
+    "uvicorn.protocols",
+    "uvicorn.protocols.http",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.websockets",
+    "uvicorn.protocols.websockets.auto",
+    "uvicorn.lifespan",
+    "uvicorn.lifespan.on",
+    "multipart",
+    "python_multipart",
+    "app.routers_v2",
+    "app.jobs",
+    "app.routers_admin",
+] + collect_submodules("onnxruntime")
+
+excludes = [
+    "torch",
+    "torchvision",
+    "torchaudio",
+    "ultralytics",
+    "paddle",
+    "paddlepaddle",
+    "paddleocr",
+    "paddlex",
+    "matplotlib",
+    "scipy",
+    "tkinter",
+]
+
+a = Analysis(
+    [str(ROOT / "packaging" / "desktop_launcher.py")],
+    pathex=[str(ROOT)],
+    binaries=[],
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=excludes,
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="examscan_ocr",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=True,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="examscan_ocr",
+)

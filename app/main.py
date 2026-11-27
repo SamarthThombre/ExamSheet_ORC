@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 import hashlib
 import logging
@@ -30,7 +31,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
 )
 logger = logging.getLogger("api")
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent)))
 
 
 @asynccontextmanager
@@ -125,7 +126,7 @@ async def request_context_middleware(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    response.headers["Content-Security-Policy"] = "default-src 'self'"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
 
     # Enforce CORS origin matching at runtime
     if origin:
@@ -200,7 +201,8 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 async def root():
-    return RedirectResponse(url="/docs", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+    target_url = "/ui/" if settings.ENABLE_UI else "/docs"
+    return RedirectResponse(url=target_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
 
 @app.get(

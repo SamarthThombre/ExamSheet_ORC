@@ -4,12 +4,14 @@ Anchors subject_code ROI relative to detected enrolment comb band with moderate 
 """
 
 from dataclasses import dataclass
+import sys
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
 import cv2
 import numpy as np
 
-TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
+_BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent)))
+TEMPLATE_DIR = _BUNDLE_ROOT / "ocr_v2" / "templates"
 
 
 @dataclass
@@ -387,23 +389,31 @@ def check_total_clipped(crop: np.ndarray, touched_page_edge: bool = False, cfg: 
     h, w = crop.shape[:2]
     if w < 15 or h < 15:
         return True
+
+    m7_cfg = ((cfg or {}).get("fields", {}).get("grand_total", {}).get("m7_rules", {})) if cfg else {}
+    strip_px = int(m7_cfg.get("clip_border_strip_px", 4))
+    v_ratio = float(m7_cfg.get("clip_vertical_line_ratio", 0.65))
+    dark_delta = float(m7_cfg.get("clip_dark_delta", 45.0))
+    edge_min_px = int(m7_cfg.get("clip_edge_min_pixels", 28))
+    inner_min_px = int(m7_cfg.get("clip_inner_min_pixels", 32))
+
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
     paper_med = float(np.median(gray))
-    thresh_val = paper_med - 45.0
+    thresh_val = paper_med - dark_delta
 
-    full_right = gray[:, max(0, w - 5):w]
+    full_right = gray[:, max(0, w - (strip_px + 1)):w]
     row_dark = np.any(full_right < thresh_val, axis=1)
-    if np.sum(row_dark) >= int(0.65 * h):
+    if np.sum(row_dark) >= int(v_ratio * h):
         return False
 
     ry1, ry2 = int(0.25 * h), int(0.75 * h)
-    right_strip = gray[ry1:ry2, max(0, w - 4):w]
+    right_strip = gray[ry1:ry2, max(0, w - strip_px):w]
     if right_strip.size == 0:
         return False
     dark_pixels = int(np.sum(right_strip < thresh_val))
-    if touched_page_edge and dark_pixels >= 28:
+    if touched_page_edge and dark_pixels >= edge_min_px:
         return True
-    if dark_pixels >= 32:
+    if dark_pixels >= inner_min_px:
         return True
     return False
 

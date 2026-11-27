@@ -9,8 +9,16 @@
   // ============================================================================
   // Application State
   // ============================================================================
+  const defaultApiBaseUrl =
+    typeof window !== 'undefined' &&
+    window.location &&
+    window.location.protocol &&
+    window.location.protocol.startsWith('http')
+      ? window.location.origin
+      : 'http://localhost:8000';
+
   const state = {
-    apiBaseUrl: (typeof localStorage !== 'undefined' ? localStorage.getItem('ocr_v2_api_url') : null) || 'http://localhost:8000',
+    apiBaseUrl: (typeof localStorage !== 'undefined' ? localStorage.getItem('ocr_v2_api_url') : null) || defaultApiBaseUrl,
     apiKey: (typeof localStorage !== 'undefined' ? localStorage.getItem('ocr_v2_api_key') : null) || 'ep_admin_master_secret_key_deploy2',
     examName: 'Mid-Term Exam 2026',
     subjectCodeDeclared: '',

@@ -1,3 +1,4 @@
+# FORMAT B FROZEN — shared with Format A. Changes here affect both formats.
 """
 ocr_v2.normalise: Image decoding, EXIF orientation correction, canonical resizing,
 and enrolment-comb based page deskew and translation alignment.

@@ -539,6 +539,7 @@ class BatchedONNXReader:
         is_clipped: bool = False,
         is_format_b: bool = False,
         max_total: float = 70.0,
+        cfg: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Runs PP-OCR on M7 Grand Total crop (with right-shifted fallback for Format A) and parses with M7 equation grammar."""
         if total_crop is None or total_crop.size == 0:
@@ -551,22 +552,27 @@ class BatchedONNXReader:
                 "rescan_recommended": True,
             }
 
+        m7_cfg = ((cfg or {}).get("fields", {}).get("grand_total", {}).get("m7_rules", {})) if cfg else {}
+        subcrop_x = int(m7_cfg.get("fallback_subcrop_x_offset_px", 82))
         batch = [total_crop]
-        has_sub = (not is_format_b) and (not is_clipped) and (total_crop.shape[1] > 155)
+        has_sub = (not is_format_b) and (not is_clipped) and (total_crop.shape[1] > (subcrop_x + 73))
         if has_sub:
-            batch.append(total_crop[:, 82:])
+            batch.append(total_crop[:, subcrop_x:])
 
         preds = list(self.model.predict(batch))
         raw_text = str(preds[0].get("rec_text", "")).strip()
         conf = float(preds[0].get("rec_score", 0.0))
         res = parse_grand_total_m7(raw_text, conf, is_clipped=is_clipped, max_total=max_total)
 
-        if has_sub and len(preds) > 1 and (res["value"] is None or res["value"] < 10):
+        res_diff_rec = "LHS_RHS_DIFF_RECOVERED" in res.get("flags", [])
+        if has_sub and len(preds) > 1 and (res["value"] is None or res["value"] < 10 or res_diff_rec):
             sub_txt = str(preds[1].get("rec_text", "")).strip()
             sub_conf = float(preds[1].get("rec_score", 0.0))
             sub_res = parse_grand_total_m7(sub_txt, sub_conf, is_clipped=False, max_total=max_total)
+            sub_diff_rec = "LHS_RHS_DIFF_RECOVERED" in sub_res.get("flags", [])
             if sub_res["value"] is not None and sub_res["value"] >= 10:
-                res = sub_res
+                if (res["value"] is None or res["value"] < 10) or not sub_diff_rec:
+                    res = sub_res
 
         return res
 
@@ -798,7 +804,9 @@ def is_digit_like_total(s: str) -> bool:
     """Returns True only if token could represent a valid grand total mark or equation."""
     if not s or len(s) > 16:
         return False
-    if re.search(r"\b[A-Za-z]{2,}\b", s):
+    # Allow trailing alpha stamp immediately after parenthesized 2-char total (e.g. '85-49(54)AP')
+    s_word_check = re.sub(r"\([0-9OoSs]{2}\)[A-Za-z]*$", "", s)
+    if re.search(r"\b[A-Za-z]{2,}\b", s_word_check):
         return False
     allowed = set("0123456789OoSs+=.:()- /\\")
     non_ws = [c for c in s if not c.isspace()]
@@ -887,7 +895,7 @@ def parse_grand_total_m7(
         rhs_str = parts[-1].strip()
         lhs_val = _eval_lhs_expr(lhs_str)
 
-        rhs_stripped = re.sub(r"[\(\)\[\]\{\}/\\]", "", rhs_str).strip()
+        rhs_stripped = re.sub(r"[\(\)\[\]\{\}/\\]", " ", rhs_str).strip()
         rhs_mapped = rhs_stripped.translate(RHS_LOOKALIKE_MAP)
         if re.search(r"[a-zA-Z]", rhs_mapped):
             flags.append("UNMAPPED_ALPHA")
@@ -920,6 +928,21 @@ def parse_grand_total_m7(
                             return {
                                 "value": sug,
                                 "suggestion": sug,
+                                "raw_text": raw_text,
+                                "confidence": round(float(conf), 4),
+                                "flags": flags,
+                                "rescan_recommended": False,
+                            }
+                        # P2: Relax LHS/RHS mismatch when RHS is high-conf 2-digit mark sharing a digit with LHS
+                        lhs_i_str = f"{int(lhs_val):02d}"
+                        rhs_i_str = f"{int(r_val):02d}"
+                        one_digit_match = (lhs_i_str[0] == rhs_i_str[0]) or (lhs_i_str[1] == rhs_i_str[1])
+                        if 10.0 <= r_val <= max_total and conf >= 0.75 and abs(r_val - lhs_val) <= 10.0 and one_digit_match:
+                            flags.append("LHS_RHS_DIFF_RECOVERED")
+                            flags.append("needs_review")
+                            return {
+                                "value": int(round(r_val)),
+                                "suggestion": int(round(r_val)),
                                 "raw_text": raw_text,
                                 "confidence": round(float(conf), 4),
                                 "flags": flags,

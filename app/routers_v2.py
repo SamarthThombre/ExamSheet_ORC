@@ -68,7 +68,7 @@ class OCRv2Pipeline:
         self.localiser = PageLocaliser()
         self.detector = FormatDetector()
         self.configs = {}
-        config_dir = Path("configs/formats")
+        config_dir = settings.BUNDLE_DIR / "configs" / "formats"
         for f in config_dir.glob("*.yaml"):
             with open(f, "r", encoding="utf-8") as fp:
                 data = yaml.safe_load(fp)
@@ -375,12 +375,27 @@ def process_sheet_bytes(
     if extract_total_marks:
         if use_m7:
             c_can_gt, _ = pipeline.normaliser.resize_to_canonical_width(img)
-            gt_crop, match_score, (_, _, gx2, _) = extract_total_crop_m7(
+            gt_crop, match_score, (gx1, gy1, gx2, gy2) = extract_total_crop_m7(
                 c_can_gt, format_id, tmpl_a=pipeline.cropper.tmpl_a, tmpl_b=pipeline.cropper.tmpl_b, cfg=fmt_cfg
             )
             is_b = (format_id == "format_v2")
-            ic = check_total_clipped(gt_crop, touched_page_edge=(gx2 >= int(0.99 * c_can_gt.shape[1])), cfg=fmt_cfg) if not is_b else False
-            tm_res = pipeline.reader.read_total_marks_m7(gt_crop, is_clipped=ic, is_format_b=is_b)
+            edge_crop = c_can_gt[gy1:gy2, gx1:c_can_gt.shape[1]] if (not is_b and gt_crop is not None and gy2 > gy1) else gt_crop
+            ic = check_total_clipped(edge_crop, touched_page_edge=(gx2 >= int(0.99 * c_can_gt.shape[1])), cfg=fmt_cfg) if not is_b else False
+            tm_res = pipeline.reader.read_total_marks_m7(gt_crop, is_clipped=ic, is_format_b=is_b, cfg=fmt_cfg)
+            # B3: Smart aligned fallback for Format A when unaligned GT crop missed, clipped, or returned single digit
+            if (not is_b) and align_res.comb_box is not None and align_res.image is not None:
+                cur_val = tm_res.get("value") if tm_res else None
+                if cur_val is None or cur_val < 10:
+                    al_crop, al_score, (al_gx1, al_gy1, al_gx2, al_gy2) = extract_total_crop_m7(
+                        align_res.image, format_id, tmpl_a=pipeline.cropper.tmpl_a, tmpl_b=pipeline.cropper.tmpl_b, cfg=fmt_cfg
+                    )
+                    if al_crop is not None:
+                        al_edge_crop = align_res.image[al_gy1:al_gy2, al_gx1:align_res.image.shape[1]] if al_gy2 > al_gy1 else al_crop
+                        al_ic = check_total_clipped(al_edge_crop, touched_page_edge=(al_gx2 >= int(0.99 * align_res.image.shape[1])), cfg=fmt_cfg)
+                        al_tm = pipeline.reader.read_total_marks_m7(al_crop, is_clipped=al_ic, is_format_b=False, cfg=fmt_cfg)
+                        al_val = al_tm.get("value") if al_tm else None
+                        if al_val is not None and (cur_val is None or (cur_val < 10 and al_val >= 10 and not al_ic)):
+                            gt_crop, match_score, tm_res = al_crop, al_score, al_tm
             if tm_res is not None:
                 if (gt_crop is None or match_score < 0.40):
                     if "LOW_TEMPLATE_CONFIDENCE" not in tm_res.get("flags", []):
@@ -414,7 +429,7 @@ def process_sheet_bytes(
             m7_c_cfg = fmt_cfg["fields"]["question_marks"].get("m7_cell_rules", {})
             is_b = (format_id == "format_v2")
             q_crops_rec = (
-                [apply_crop_remedy(c, pad_pct=0.0, remove_border=True) for c in q_crops]
+                [apply_crop_remedy(c, pad_pct=float(m7_c_cfg.get("crop_pad_pct", 0.0)), remove_border=True) for c in q_crops]
                 if (use_m7 and m7_c_cfg.get("remove_border", False))
                 else q_crops
             )

@@ -54,7 +54,7 @@ fields:
     max_marks: 70
     status: "active"
     m7_rules:
-      search_window: [0.70, 0.90, 0.35, 0.85]
+      search_window: [0.70, 0.83, 0.35, 0.85]
       min_match_score: 0.30
       x1_offset_px: 2
       fallback_subcrop_x_offset_px: 82
@@ -63,8 +63,8 @@ fields:
       clip_border_strip_px: 4
       clip_vertical_line_ratio: 0.65
       clip_dark_delta: 45.0
-      clip_edge_min_pixels: 10
-      clip_inner_min_pixels: 18
+      clip_edge_min_pixels: 28
+      clip_inner_min_pixels: 32
       lhs_rhs_max_diff: 2.0
       low_conf_threshold: 0.85
 
@@ -76,8 +76,8 @@ fields:
       header: "ocr_v2/assets/tmpl_total_hdr_a.png"
       grand_total: "ocr_v2/assets/tmpl_gt_a.png"
     search_windows:
-      header: [1100, 1500, 1150, 1580]
-      grand_total: [0.65, 0.92, 0.35, 0.85]
+      header: [0.48, 0.67, 0.70, 0.99]
+      grand_total: [0.65, 0.83, 0.35, 0.85]
     thresholds:
       header_min_val: 0.40
       gt_min_val: 0.35
