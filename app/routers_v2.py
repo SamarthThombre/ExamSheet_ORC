@@ -95,6 +95,18 @@ def get_pipeline() -> OCRv2Pipeline:
     return _pipeline_instance
 
 
+def _norm_box(x1: float, y1: float, x2: float, y2: float, w: int, h: int) -> Optional[List[float]]:
+    """Normalizes pixel coordinates (x1, y1, x2, y2) into [0..1] clamped fractions."""
+    if w <= 0 or h <= 0 or x2 <= x1 or y2 <= y1:
+        return None
+    return [
+        round(max(0.0, min(1.0, float(x1) / w)), 4),
+        round(max(0.0, min(1.0, float(y1) / h)), 4),
+        round(max(0.0, min(1.0, float(x2) / w)), 4),
+        round(max(0.0, min(1.0, float(y2) / h)), 4),
+    ]
+
+
 def process_sheet_bytes(
     content: bytes,
     filename: str,
@@ -372,12 +384,14 @@ def process_sheet_bytes(
     tm_res = None
     gt_crop = None
     match_score = 1.0
+    tm_norm_box = None
     if extract_total_marks:
         if use_m7:
             c_can_gt, _ = pipeline.normaliser.resize_to_canonical_width(img)
             gt_crop, match_score, (gx1, gy1, gx2, gy2) = extract_total_crop_m7(
                 c_can_gt, format_id, tmpl_a=pipeline.cropper.tmpl_a, tmpl_b=pipeline.cropper.tmpl_b, cfg=fmt_cfg
             )
+            tm_norm_box = _norm_box(gx1, gy1, gx2, gy2, c_can_gt.shape[1], c_can_gt.shape[0])
             is_b = (format_id == "format_v2")
             edge_crop = c_can_gt[gy1:gy2, gx1:c_can_gt.shape[1]] if (not is_b and gt_crop is not None and gy2 > gy1) else gt_crop
             ic = check_total_clipped(edge_crop, touched_page_edge=(gx2 >= int(0.99 * c_can_gt.shape[1])), cfg=fmt_cfg) if not is_b else False
@@ -396,6 +410,7 @@ def process_sheet_bytes(
                         al_val = al_tm.get("value") if al_tm else None
                         if al_val is not None and (cur_val is None or (cur_val < 10 and al_val >= 10 and not al_ic)):
                             gt_crop, match_score, tm_res = al_crop, al_score, al_tm
+                            tm_norm_box = _norm_box(al_gx1, al_gy1, al_gx2, al_gy2, align_res.image.shape[1], align_res.image.shape[0])
             if tm_res is not None:
                 if (gt_crop is None or match_score < 0.40):
                     if "LOW_TEMPLATE_CONFIDENCE" not in tm_res.get("flags", []):
@@ -406,6 +421,8 @@ def process_sheet_bytes(
         else:
             gt_crop_res = crops.get("grand_total")
             gt_crop = gt_crop_res.crop if gt_crop_res else None
+            if gt_crop_res and gt_crop_res.roi_fraction:
+                tm_norm_box = [round(float(v), 4) for v in gt_crop_res.roi_fraction]
             tm_res = pipeline.reader.read_total_marks(gt_crop)
             if has_skew and tm_res is not None:
                 if "EXCESSIVE_SKEW" not in tm_res.get("flags", []):
@@ -414,11 +431,18 @@ def process_sheet_bytes(
     # 8. Question marks extraction (Phase 2)
     q_marks_list = None
     marks_sum_dict = None
+    q_norm_boxes: Dict[str, List[float]] = {}
     t_qmarks = 0.0
     if extract_question_marks and phase in ("full", "phase2") and fmt_cfg and "question_marks" in fmt_cfg.get("fields", {}):
         t_q0 = time.perf_counter()
         c_can, _ = pipeline.normaliser.resize_to_canonical_width(img)
         q_crops, q_bboxes, q_meta = pipeline.table_detector.extract_table_cells(c_can, format_id, fmt_cfg)
+        c_can_h, c_can_w = c_can.shape[:2]
+        if len(q_bboxes) == 5:
+            for bj, box in enumerate(q_bboxes):
+                nb = _norm_box(box[0], box[1], box[2], box[3], c_can_w, c_can_h)
+                if nb:
+                    q_norm_boxes[f"q{bj + 1}"] = nb
         
         q_vals = []
         q_flags_list = []
@@ -715,6 +739,17 @@ def process_sheet_bytes(
     else:
         resp_dict["subject_code"]["source"] = "ocr"
 
+    field_boxes: Dict[str, List[float]] = {}
+    if e_crop_res and e_crop_res.roi_fraction:
+        field_boxes["enrolment"] = [round(float(v), 4) for v in e_crop_res.roi_fraction]
+    if s_crop_res and s_crop_res.roi_fraction:
+        field_boxes["subject_code"] = [round(float(v), 4) for v in s_crop_res.roi_fraction]
+    if tm_norm_box:
+        field_boxes["total_marks"] = tm_norm_box
+    field_boxes.update(q_norm_boxes)
+    if field_boxes:
+        resp_dict["field_boxes"] = field_boxes
+
     # -------------------------------------------------------------------------
     # DESKEWED WEB PREVIEW FOR BROWSER INSPECTOR (Ultra-compressed ~140KB JPEG)
     # -------------------------------------------------------------------------
@@ -953,71 +988,79 @@ async def convert_pdf_endpoint(
     import pypdfium2 as pdfium
 
     content = await file.read()
-    if len(content) < 10:
+    if len(content) < 10 or len(content) > 50 * 1024 * 1024 or not content.lstrip().startswith(b"%PDF-"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded PDF file is empty or corrupted.",
+            detail="Uploaded file is empty, exceeds 50MB, or is not a valid PDF.",
         )
 
     try:
         pdf = pdfium.PdfDocument(content)
     except Exception as exc:
-        logger.error(f"Failed to open PDF document '{file.filename}': {exc}")
+        logger.error(f"Failed to open PDF document: {exc}")
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Could not parse PDF document: {exc}",
         )
 
-    total_pages = len(pdf)
-    if total_pages == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="PDF document contains 0 pages.",
-        )
+    try:
+        total_pages = len(pdf)
+        if total_pages == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="PDF document contains 0 pages.",
+            )
+        if total_pages > 100:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"PDF contains {total_pages} pages; maximum supported per upload is 100 pages.",
+            )
 
-    # Check output directory
-    target_dir = None
-    if output_dir and os.path.isdir(output_dir):
-        target_dir = Path(output_dir)
+        # Check output directory
+        target_dir = None
+        if output_dir and os.path.isdir(output_dir):
+            target_dir = Path(output_dir)
 
-    base_stem = Path(file.filename or "sheet").stem
-    unique_prefix = f"pdf-{int(time.time()*1000)}-{os.urandom(4).hex()}"
-    pages_data = []
+        base_stem = Path(file.filename or "sheet").stem
+        unique_prefix = f"pdf-{int(time.time()*1000)}-{os.urandom(4).hex()}"
+        pages_data = []
 
-    for idx, page in enumerate(pdf):
-        page_num = idx + 1
-        pil_img = page.render(scale=scale).to_pil()
-        if pil_img.mode != "RGB":
-            pil_img = pil_img.convert("RGB")
+        for idx, page in enumerate(pdf):
+            page_num = idx + 1
+            pil_img = page.render(scale=scale).to_pil()
+            if pil_img.mode != "RGB":
+                pil_img = pil_img.convert("RGB")
 
-        page_filename = f"{unique_prefix}-p{page_num:03d}.jpg"
-        page_info = {
-            "page_number": page_num,
-            "filename": page_filename,
-            "original_name": f"{base_stem} (Page {page_num})",
-            "width": pil_img.width,
-            "height": pil_img.height,
+            page_filename = f"{unique_prefix}-p{page_num:03d}.jpg"
+            page_info = {
+                "page_number": page_num,
+                "filename": page_filename,
+                "original_name": f"{base_stem} (Page {page_num})",
+                "width": pil_img.width,
+                "height": pil_img.height,
+            }
+
+            if target_dir:
+                dest_path = target_dir / page_filename
+                pil_img.save(dest_path, "JPEG", quality=92)
+                page_info["file_path"] = str(dest_path.resolve())
+                page_info["size_bytes"] = os.path.getsize(dest_path)
+            else:
+                buf = io.BytesIO()
+                pil_img.save(buf, "JPEG", quality=92)
+                raw_bytes = buf.getvalue()
+                page_info["base64_data"] = base64.b64encode(raw_bytes).decode("utf-8")
+                page_info["size_bytes"] = len(raw_bytes)
+
+            pages_data.append(page_info)
+
+        logger.info(f"Successfully converted PDF ({total_pages} pages) to images.")
+        return {
+            "success": True,
+            "filename": file.filename,
+            "total_pages": total_pages,
+            "pages": pages_data,
         }
-
-        if target_dir:
-            dest_path = target_dir / page_filename
-            pil_img.save(dest_path, "JPEG", quality=92)
-            page_info["file_path"] = str(dest_path.resolve())
-            page_info["size_bytes"] = os.path.getsize(dest_path)
-        else:
-            buf = io.BytesIO()
-            pil_img.save(buf, "JPEG", quality=92)
-            raw_bytes = buf.getvalue()
-            page_info["base64_data"] = base64.b64encode(raw_bytes).decode("utf-8")
-            page_info["size_bytes"] = len(raw_bytes)
-
-        pages_data.append(page_info)
-
-    logger.info(f"Successfully converted PDF '{file.filename}' ({total_pages} pages) to images.")
-    return {
-        "success": True,
-        "filename": file.filename,
-        "total_pages": total_pages,
-        "pages": pages_data,
-    }
+    finally:
+        pdf.close()
 

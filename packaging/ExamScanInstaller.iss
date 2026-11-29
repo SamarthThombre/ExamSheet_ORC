@@ -1,7 +1,7 @@
 ; Inno Setup 6 script for ExamScan OCR Desktop Edition
 
 #ifndef AppVersion
-  #define AppVersion "2.1.2"
+  #define AppVersion "2.2.0"
 #endif
 
 #define AppName "ExamScan OCR"
@@ -24,6 +24,8 @@ Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+SetupIconFile=examscan.ico
+UninstallDisplayIcon={app}\{#AppExeName}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

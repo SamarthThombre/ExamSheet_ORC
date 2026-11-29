@@ -16,7 +16,7 @@ import shutil
 import sqlite3
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from concurrent.futures import ThreadPoolExecutor
@@ -532,25 +532,33 @@ class JobStore:
             "updated_at": now_iso,
         }
 
-    def list_history_batches(self, caller_key: KeyInfo, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_history_batches(
+        self,
+        caller_key: KeyInfo,
+        limit: int = 50,
+        query: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        q_norm = str(query or "").strip().lower()
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            if caller_key.role == "admin":
-                cursor.execute(
-                    """
-                    SELECT batch_id, exam_name, subject_code, sheet_count, ok_count, review_count, created_at, updated_at
-                    FROM batch_history ORDER BY updated_at DESC LIMIT ?
-                    """,
-                    (limit,),
-                )
-            else:
-                cursor.execute(
-                    """
-                    SELECT batch_id, exam_name, subject_code, sheet_count, ok_count, review_count, created_at, updated_at
-                    FROM batch_history WHERE key_id = ? ORDER BY updated_at DESC LIMIT ?
-                    """,
-                    (caller_key.key_id, limit),
-                )
+            sql = (
+                "SELECT batch_id, exam_name, subject_code, sheet_count, ok_count, review_count, "
+                "created_at, updated_at, length(payload_json) FROM batch_history"
+            )
+            clauses: List[str] = []
+            params: List[Any] = []
+            if caller_key.role != "admin":
+                clauses.append("key_id = ?")
+                params.append(caller_key.key_id)
+            if q_norm:
+                like_q = f"%{q_norm}%"
+                clauses.append("(lower(exam_name) LIKE ? OR lower(subject_code) LIKE ? OR lower(batch_id) LIKE ?)")
+                params.extend([like_q, like_q, like_q])
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            sql += " ORDER BY updated_at DESC LIMIT ?"
+            params.append(limit)
+            cursor.execute(sql, tuple(params))
             rows = cursor.fetchall()
         return [
             {
@@ -562,6 +570,7 @@ class JobStore:
                 "review_count": r[5],
                 "created_at": r[6],
                 "updated_at": r[7],
+                "payload_kb": max(1, round((r[8] or 0) / 1024)),
             }
             for r in rows
         ]
@@ -582,6 +591,89 @@ class JobStore:
         data["created_at"] = row[2]
         data["updated_at"] = row[3]
         return data
+
+    def rename_history_batch(self, batch_id: str, exam_name: str, caller_key: KeyInfo) -> Dict[str, Any]:
+        clean_name = str(exam_name or "").strip()
+        if not clean_name:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="exam_name must not be empty.")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT key_id, payload_json FROM batch_history WHERE batch_id = ?", (batch_id,))
+            row = cursor.fetchone()
+            if not row:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Batch '{batch_id}' not found.")
+            if caller_key.role != "admin" and caller_key.key_id != row[0]:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: batch owned by another key.")
+            payload = json.loads(row[1])
+            payload["exam_name"] = clean_name
+            conn.execute(
+                "UPDATE batch_history SET exam_name = ?, updated_at = ?, payload_json = ? WHERE batch_id = ?",
+                (clean_name, now_iso, json.dumps(payload, ensure_ascii=False), batch_id),
+            )
+            conn.commit()
+        return {"batch_id": batch_id, "exam_name": clean_name, "updated_at": now_iso}
+
+    def prune_history_previews(self, caller_key: KeyInfo, older_than_days: int = 30) -> Dict[str, Any]:
+        """Strips base64 preview images from old batches while preserving numeric marks & rosters."""
+        days = max(0, int(older_than_days))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        pruned_batches = 0
+        stripped_previews = 0
+        bytes_saved = 0
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if caller_key.role == "admin":
+                cursor.execute("SELECT batch_id, updated_at, payload_json FROM batch_history")
+            else:
+                cursor.execute(
+                    "SELECT batch_id, updated_at, payload_json FROM batch_history WHERE key_id = ?",
+                    (caller_key.key_id,),
+                )
+            rows = cursor.fetchall()
+
+            for b_id, upd_str, p_json in rows:
+                if days > 0:
+                    try:
+                        upd_dt = datetime.fromisoformat(str(upd_str).replace("Z", "+00:00"))
+                        if upd_dt.tzinfo is None:
+                            upd_dt = upd_dt.replace(tzinfo=timezone.utc)
+                        if upd_dt > cutoff:
+                            continue
+                    except Exception:
+                        continue
+
+                payload = json.loads(p_json)
+                sheets = payload.get("sheets")
+                if not isinstance(sheets, list):
+                    continue
+                changed = False
+                for s in sheets:
+                    if isinstance(s, dict):
+                        turl = s.get("thumbUrl")
+                        if isinstance(turl, str) and turl.startswith("data:"):
+                            bytes_saved += len(turl)
+                            s["thumbUrl"] = ""
+                            stripped_previews += 1
+                            changed = True
+                if changed:
+                    new_json = json.dumps(payload, ensure_ascii=False)
+                    conn.execute(
+                        "UPDATE batch_history SET payload_json = ? WHERE batch_id = ?",
+                        (new_json, b_id),
+                    )
+                    pruned_batches += 1
+            conn.commit()
+            if pruned_batches > 0:
+                conn.isolation_level = None
+                conn.execute("VACUUM")
+
+        return {
+            "pruned_batches": pruned_batches,
+            "stripped_previews": stripped_previews,
+            "reclaimed_kb": round(bytes_saved / 1024, 1),
+        }
 
     def delete_history_batch(self, batch_id: str, caller_key: KeyInfo) -> Dict[str, Any]:
         with self._get_connection() as conn:
@@ -691,9 +783,13 @@ async def trigger_drain_shutdown(current_key: KeyInfo = Depends(require_admin)):
 
 
 @history_router.get("")
-async def list_batch_history(current_key: KeyInfo = Depends(get_current_key)):
-    """Lists saved processed batches for the Recent Batches sidebar."""
-    return {"batches": job_store.list_history_batches(current_key)}
+async def list_batch_history(
+    q: Optional[str] = None,
+    limit: int = 50,
+    current_key: KeyInfo = Depends(get_current_key),
+):
+    """Lists saved processed batches for the Recent Batches sidebar, with optional search filter."""
+    return {"batches": job_store.list_history_batches(current_key, limit=limit, query=q)}
 
 
 @history_router.post("")
@@ -702,10 +798,30 @@ async def save_batch_history(payload: Dict[str, Any] = Body(...), current_key: K
     return job_store.save_history_batch(current_key.key_id, payload)
 
 
+@history_router.post("/prune-previews")
+async def prune_batch_history_previews(
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    current_key: KeyInfo = Depends(get_current_key),
+):
+    """Strips cached preview blobs from old batches to reclaim SQLite disk space."""
+    days = int((payload or {}).get("older_than_days", 30))
+    return job_store.prune_history_previews(current_key, older_than_days=days)
+
+
 @history_router.get("/{batch_id}")
 async def get_batch_history(batch_id: str, current_key: KeyInfo = Depends(get_current_key)):
     """Loads a saved processed batch for review."""
     return job_store.get_history_batch(batch_id, current_key)
+
+
+@history_router.patch("/{batch_id}")
+async def rename_batch_history(
+    batch_id: str,
+    payload: Dict[str, Any] = Body(...),
+    current_key: KeyInfo = Depends(get_current_key),
+):
+    """Renames a saved batch in SQLite history."""
+    return job_store.rename_history_batch(batch_id, payload.get("exam_name", ""), current_key)
 
 
 @history_router.delete("/{batch_id}")

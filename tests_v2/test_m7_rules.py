@@ -244,6 +244,7 @@ def test_5_sheet_default_predict_and_rollback():
         "page_confidence",
         "page_status",
         "image_preview",
+        "field_boxes",
         "latency_ms",
     }
     for path, fname in test_sheets:

@@ -2,7 +2,7 @@
 """PyInstaller --onedir spec for ExamScan OCR v2."""
 
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 ROOT = Path(SPECPATH).parent
 
@@ -12,6 +12,7 @@ datas = [
     (str(ROOT / "configs"), "configs"),
     (str(ROOT / "ocr_v2" / "assets"), "ocr_v2/assets"),
     (str(ROOT / "ocr_v2" / "templates"), "ocr_v2/templates"),
+    (str(ROOT / "packaging" / "examscan.ico"), "packaging"),
     # Production UI assets only (exclude dev labeler, test PDFs, serve.py)
     (str(ROOT / "frontend" / "index.html"), "frontend"),
     (str(ROOT / "frontend" / "app.js"), "frontend"),
@@ -24,6 +25,8 @@ datas = [
 ]
 
 datas += collect_data_files("onnxruntime")
+datas += collect_data_files("pypdfium2") + collect_data_files("pypdfium2_raw")
+binaries = collect_dynamic_libs("pypdfium2_raw")
 
 hiddenimports = [
     "uvicorn.logging",
@@ -41,6 +44,8 @@ hiddenimports = [
     "app.routers_v2",
     "app.jobs",
     "app.routers_admin",
+    "pypdfium2",
+    "pypdfium2_raw",
 ] + collect_submodules("onnxruntime")
 
 excludes = [
@@ -65,7 +70,7 @@ excludes = [
 a = Analysis(
     [str(ROOT / "packaging" / "desktop_launcher.py")],
     pathex=[str(ROOT)],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -87,7 +92,8 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=True,
+    console=False,
+    icon=str(ROOT / "packaging" / "examscan.ico"),
 )
 
 coll = COLLECT(

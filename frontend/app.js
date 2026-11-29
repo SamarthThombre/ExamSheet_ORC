@@ -17,22 +17,65 @@
       ? window.location.origin
       : 'http://localhost:8000';
 
+  const CO_STORAGE_KEY = 'examscan_co_config_v1';
+
+  function defaultCoQuestions(defaultMax = 14) {
+    const m = Number(defaultMax) > 0 ? Number(defaultMax) : 14;
+    return [1, 2, 3, 4, 5].map(q => ({ q, co: `CO${q}`, maxMarks: m }));
+  }
+
+  function normalizeCoConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const maxMarks = Number(src.maxMarks) > 0 ? Number(src.maxMarks) : 14;
+    const l3Pct = Number.isFinite(Number(src.l3Pct)) ? Number(src.l3Pct) : 65;
+    const l2Pct = Number.isFinite(Number(src.l2Pct)) ? Number(src.l2Pct) : 50;
+    const rawQs = Array.isArray(src.questions) ? src.questions : [];
+    const questions = [1, 2, 3, 4, 5].map((qNum, idx) => {
+      const found = rawQs.find(item => Number(item && item.q) === qNum) || rawQs[idx] || {};
+      const coStr = /^CO[1-5]$/i.test(String(found.co || '')) ? String(found.co).toUpperCase() : `CO${qNum}`;
+      const qMax = Number(found.maxMarks) > 0 ? Number(found.maxMarks) : maxMarks;
+      return { q: qNum, co: coStr, maxMarks: qMax };
+    });
+    return { maxMarks, l3Pct, l2Pct, questions };
+  }
+
+  function loadSavedCoConfig() {
+    if (typeof localStorage === 'undefined') return normalizeCoConfig({});
+    try {
+      const raw = localStorage.getItem(CO_STORAGE_KEY);
+      if (raw) return normalizeCoConfig(JSON.parse(raw));
+    } catch (e) {}
+    return normalizeCoConfig({});
+  }
+
+  function persistCoConfig(cfg) {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(CO_STORAGE_KEY, JSON.stringify(normalizeCoConfig(cfg)));
+    } catch (e) {}
+  }
+
   const state = {
     apiBaseUrl: defaultApiBaseUrl,
     apiKey: 'ep_admin_master_secret_key_deploy2',
     currentBatchId: null,
+    historySearchQuery: '',
     examName: 'Mid-Term Exam 2026',
     subjectCodeDeclared: '',
     rosterList: [], // array of roll strings
     rosterDetails: {}, // map roll -> { roll, name, email }
-    coConfig: { maxMarks: 14, l3Pct: 65, l2Pct: 50 },
+    coConfig: loadSavedCoConfig(),
     coExpanded: false,
     inspectorZoom: 1.0,
     inspectorBaseW: 380,
+    activeOverlayField: null,
     stagedFiles: [], // array of File objects
+    stagedObjectUrls: [],
     processedSheets: [], // array of sheet results
     activeFilter: 'ALL', // 'ALL' | 'OK' | 'CHECK' | 'RESCAN'
     searchQuery: '',
+    sortBy: 'id', // 'id' | 'roll' | 'marks' | 'status'
+    sortDir: 'asc',
     currentInspectIndex: -1,
     isProcessing: false,
     cancelRequested: false,
@@ -262,26 +305,31 @@
   }
 
   function computeCoAttainment(sheets, rosterDetails, coConfig) {
-    const cfg = coConfig || {};
-    const maxMarks = Number(cfg.maxMarks) > 0 ? Number(cfg.maxMarks) : 14;
-    const l3Pct = Number.isFinite(Number(cfg.l3Pct)) ? Number(cfg.l3Pct) : 65;
-    const l2Pct = Number.isFinite(Number(cfg.l2Pct)) ? Number(cfg.l2Pct) : 50;
+    const cfg = normalizeCoConfig(coConfig);
+    const { maxMarks, l3Pct, l2Pct, questions } = cfg;
     const detailsMap = rosterDetails || {};
 
-    const coStats = [1, 2, 3, 4, 5].map(idx => ({
-      co: `CO${idx}`,
-      question: `Q${idx}`,
-      attempted: 0,
-      sumMarks: 0,
-      sumPct: 0,
-      sumAt: 0,
-      l3: 0,
-      l2: 0,
-      l1: 0,
-      avgMarks: null,
-      avgPct: null,
-      meanAt: null,
-    }));
+    const coStats = [1, 2, 3, 4, 5].map(idx => {
+      const targetCo = `CO${idx}`;
+      const mappedQs = questions.filter(item => item.co === targetCo);
+      const qLabel = mappedQs.length > 0 ? mappedQs.map(m => `Q${m.q}`).join(', ') : '—';
+      const coMaxTotal = mappedQs.length > 0 ? mappedQs.reduce((acc, m) => acc + m.maxMarks, 0) : maxMarks;
+      return {
+        co: targetCo,
+        question: qLabel,
+        maxMarks: coMaxTotal,
+        attempted: 0,
+        sumMarks: 0,
+        sumPct: 0,
+        sumAt: 0,
+        l3: 0,
+        l2: 0,
+        l1: 0,
+        avgMarks: null,
+        avgPct: null,
+        meanAt: null,
+      };
+    });
 
     const studentRows = (sheets || []).map(s => {
       const roll = String(s.final_enrolment || '').trim().toUpperCase();
@@ -290,27 +338,37 @@
       const email = (s.student_email || rInfo.email || '').trim();
       const totalMarks = parseMarkNum(s.final_total_marks);
       const qVals = [];
-      const coCells = [];
-
       for (let i = 0; i < 5; i++) {
-        const ob = parseMarkNum(s[`q${i + 1}`]);
-        qVals.push(ob);
-        if (ob === null) {
-          coCells.push({ ob: null, t: null, pct: null, at: null });
-        } else {
-          const pct = (ob / maxMarks) * 100;
-          const at = pct > l3Pct ? 3 : (pct >= l2Pct ? 2 : 1);
-          coCells.push({ ob, t: maxMarks, pct, at });
-          const st = coStats[i];
-          st.attempted++;
-          st.sumMarks += ob;
-          st.sumPct += pct;
-          st.sumAt += at;
-          if (at === 3) st.l3++;
-          else if (at === 2) st.l2++;
-          else st.l1++;
-        }
+        qVals.push(parseMarkNum(s[`q${i + 1}`]));
       }
+
+      const coCells = [1, 2, 3, 4, 5].map((coIdx, cPos) => {
+        const targetCo = `CO${coIdx}`;
+        let obSum = 0;
+        let tSum = 0;
+        let anyAttempted = false;
+        for (let qi = 0; qi < 5; qi++) {
+          if (questions[qi].co === targetCo && qVals[qi] !== null) {
+            obSum += qVals[qi];
+            tSum += questions[qi].maxMarks;
+            anyAttempted = true;
+          }
+        }
+        if (!anyAttempted || tSum <= 0) {
+          return { ob: null, t: null, pct: null, at: null };
+        }
+        const pct = (obSum / tSum) * 100;
+        const at = pct > l3Pct ? 3 : (pct >= l2Pct ? 2 : 1);
+        const st = coStats[cPos];
+        st.attempted++;
+        st.sumMarks += obSum;
+        st.sumPct += pct;
+        st.sumAt += at;
+        if (at === 3) st.l3++;
+        else if (at === 2) st.l2++;
+        else st.l1++;
+        return { ob: obSum, t: tSum, pct, at };
+      });
 
       return { roll, name, email, totalMarks, qVals, coCells };
     });
@@ -323,7 +381,7 @@
       }
     });
 
-    return { maxMarks, l3Pct, l2Pct, coStats, studentRows };
+    return { maxMarks, l3Pct, l2Pct, questions, coStats, studentRows };
   }
 
   function escapeXml(str) {
@@ -347,8 +405,12 @@
     return out;
   }
 
-  function buildWorksheetXml(rows) {
-    // Each cell: null/undefined (empty), string, number, or { v, s }
+  function buildWorksheetXml(rows, colWidths = null) {
+    // Each cell: null/undefined (empty), string, number, or { v, s, f }
+    const colsXml = (Array.isArray(colWidths) && colWidths.length > 0)
+      ? `<cols>` + colWidths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('') + `</cols>`
+      : '';
+
     const rowXmls = [];
     for (let rIdx = 0; rIdx < rows.length; rIdx++) {
       const row = rows[rIdx];
@@ -358,14 +420,19 @@
         const rawCell = row[cIdx];
         let val = rawCell;
         let styleId = 0;
+        let formula = null;
         if (rawCell && typeof rawCell === 'object') {
           val = rawCell.v;
           styleId = rawCell.s || 0;
+          formula = rawCell.f || null;
         }
-        if (val === null || val === undefined || val === '') continue;
+        if ((val === null || val === undefined || val === '') && !formula) continue;
         const ref = `${colIndexToLetters(cIdx)}${rNum}`;
         const styleAttr = styleId > 0 ? ` s="${styleId}"` : '';
-        if (typeof val === 'number' && Number.isFinite(val)) {
+        if (formula) {
+          const cachedTag = (typeof val === 'number' && Number.isFinite(val)) ? `<v>${val}</v>` : '';
+          cellXmls.push(`<c r="${ref}"${styleAttr}><f>${escapeXml(formula)}</f>${cachedTag}</c>`);
+        } else if (typeof val === 'number' && Number.isFinite(val)) {
           cellXmls.push(`<c r="${ref}"${styleAttr}><v>${val}</v></c>`);
         } else {
           cellXmls.push(`<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escapeXml(val)}</t></is></c>`);
@@ -375,6 +442,7 @@
     }
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
       + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+      + colsXml
       + `<sheetData>${rowXmls.join('')}</sheetData>`
       + `</worksheet>`;
   }
@@ -489,15 +557,22 @@
     return out;
   }
 
-  function buildCOWorkbookXlsx(sheets, declaredSubjectCode, rosterDetails, coConfig) {
+  function buildCOWorkbookXlsx(sheets, declaredSubjectCode, rosterDetails, coConfig, examName) {
     const coData = computeCoAttainment(sheets, rosterDetails, coConfig);
+    const subjLabel = declaredSubjectCode || 'ALL';
+    const examLabel = examName || 'Exam Batch';
+    const metaSubtitle = `Subject: ${subjLabel} | Thresholds: L3 > ${coData.l3Pct}%, L2 >= ${coData.l2Pct}%`;
 
     // Sheet 1: Detailed CO Attainment
     const hdr1 = ['Enrolment No', 'Student Name', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Total'];
     for (let i = 1; i <= 5; i++) {
       hdr1.push(`CO${i} OB`, `CO${i} T`, `CO${i} %`, `CO${i} AT`);
     }
-    const rows1 = [hdr1.map(h => ({ v: h, s: 1 }))];
+    const rows1 = [
+      [{ v: `${examLabel} — Detailed CO Attainment`, s: 4 }],
+      [{ v: metaSubtitle, s: 0 }],
+      hdr1.map(h => ({ v: h, s: 1 })),
+    ];
     coData.studentRows.forEach(st => {
       const r = [
         st.roll,
@@ -518,10 +593,17 @@
       });
       rows1.push(r);
     });
+    const cols1 = [17, 24, 7, 7, 7, 7, 7, 9];
+    for (let i = 0; i < 5; i++) cols1.push(9, 8, 9, 9);
 
     // Sheet 2: Summary CO Attainment
     const hdr2 = ['Student Name', 'Enrolment No', 'Email', 'CO1 AT', 'CO2 AT', 'CO3 AT', 'CO4 AT', 'CO5 AT'];
-    const rows2 = [hdr2.map(h => ({ v: h, s: 1 }))];
+    const rows2 = [
+      [{ v: `${examLabel} — Summary CO Attainment`, s: 4 }],
+      [{ v: metaSubtitle, s: 0 }],
+      hdr2.map(h => ({ v: h, s: 1 })),
+    ];
+    const dataStartRow = 4; // 1-indexed Excel row after 2 title/meta rows + 1 header row
     coData.studentRows.forEach(st => {
       rows2.push([
         st.name,
@@ -534,19 +616,31 @@
         st.coCells[4].at,
       ]);
     });
+    const dataEndRow = dataStartRow + coData.studentRows.length - 1;
     const avgRow = [
       { v: 'Class Average', s: 1 },
       { v: '', s: 1 },
       { v: '', s: 1 },
     ];
-    coData.coStats.forEach(cs => {
-      avgRow.push(cs.meanAt === null ? null : { v: Number(cs.meanAt.toFixed(2)), s: 3 });
+    coData.coStats.forEach((cs, idx) => {
+      const colLtr = colIndexToLetters(3 + idx);
+      const cached = cs.meanAt === null ? 0 : Number(cs.meanAt.toFixed(2));
+      if (coData.studentRows.length > 0) {
+        avgRow.push({
+          f: `IFERROR(AVERAGE(${colLtr}${dataStartRow}:${colLtr}${dataEndRow}),"")`,
+          v: cs.meanAt === null ? null : cached,
+          s: 3,
+        });
+      } else {
+        avgRow.push(null);
+      }
     });
     rows2.push(avgRow);
+    const cols2 = [24, 17, 28, 10, 10, 10, 10, 10];
 
     const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
       + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
-      + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>`
+      + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>`
       + `<Default Extension="xml" ContentType="application/xml"/>`
       + `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`
       + `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
@@ -576,15 +670,27 @@
 
     const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
       + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
-      + `<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>`
-      + `<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>`
-      + `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>`
+      + `<fonts count="3">`
+      + `<font><sz val="11"/><name val="Calibri"/></font>`
+      + `<font><b/><sz val="11"/><name val="Calibri"/></font>`
+      + `<font><b/><sz val="13"/><name val="Calibri"/></font>`
+      + `</fonts>`
+      + `<fills count="3">`
+      + `<fill><patternFill patternType="none"/></fill>`
+      + `<fill><patternFill patternType="gray125"/></fill>`
+      + `<fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>`
+      + `</fills>`
+      + `<borders count="2">`
+      + `<border><left/><right/><top/><bottom/><diagonal/></border>`
+      + `<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border>`
+      + `</borders>`
       + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
-      + `<cellXfs count="4">`
+      + `<cellXfs count="5">`
       + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
-      + `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>`
+      + `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>`
       + `<xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`
-      + `<xf numFmtId="2" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/>`
+      + `<xf numFmtId="2" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1"/>`
+      + `<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>`
       + `</cellXfs>`
       + `</styleSheet>`;
 
@@ -594,8 +700,8 @@
       { name: 'xl/workbook.xml', data: encodeUtf8Bytes(workbookXml) },
       { name: 'xl/_rels/workbook.xml.rels', data: encodeUtf8Bytes(wbRelsXml) },
       { name: 'xl/styles.xml', data: encodeUtf8Bytes(stylesXml) },
-      { name: 'xl/worksheets/sheet1.xml', data: encodeUtf8Bytes(buildWorksheetXml(rows1)) },
-      { name: 'xl/worksheets/sheet2.xml', data: encodeUtf8Bytes(buildWorksheetXml(rows2)) },
+      { name: 'xl/worksheets/sheet1.xml', data: encodeUtf8Bytes(buildWorksheetXml(rows1, cols1)) },
+      { name: 'xl/worksheets/sheet2.xml', data: encodeUtf8Bytes(buildWorksheetXml(rows2, cols2)) },
     ]);
   }
 
@@ -604,6 +710,7 @@
       buildResultsCSV,
       computeCoAttainment,
       buildCOWorkbookXlsx,
+      normalizeCoConfig,
       ReasonMapper,
       summarizeSheetReasons,
     };
@@ -629,10 +736,13 @@
     viewReview: document.getElementById('viewReview'),
     recentBatchesList: document.getElementById('recentBatchesList'),
     btnRefreshHistory: document.getElementById('btnRefreshHistory'),
+    btnPruneHistory: document.getElementById('btnPruneHistory'),
+    inputHistorySearch: document.getElementById('inputHistorySearch'),
 
     // View 1: New Batch
     inputExamName: document.getElementById('inputExamName'),
     inputSubjectCode: document.getElementById('inputSubjectCode'),
+    btnDownloadSampleRoster: document.getElementById('btnDownloadSampleRoster'),
     rosterDropArea: document.getElementById('rosterDropArea'),
     inputRosterFile: document.getElementById('inputRosterFile'),
     rosterStatusLabel: document.getElementById('rosterStatusLabel'),
@@ -652,6 +762,7 @@
     // View 2: Processing
     procProgressTitle: document.getElementById('procProgressTitle'),
     procProgressFraction: document.getElementById('procProgressFraction'),
+    procProgressEta: document.getElementById('procProgressEta'),
     procProgressPct: document.getElementById('procProgressPct'),
     procProgressBar: document.getElementById('procProgressBar'),
     queueGrid: document.getElementById('queueGrid'),
@@ -684,6 +795,7 @@
     coParamsGroup: document.getElementById('coParamsGroup'),
     btnToggleCoTable: document.getElementById('btnToggleCoTable'),
     coTableWrap: document.getElementById('coTableWrap'),
+    coQuestionMapBar: document.getElementById('coQuestionMapBar'),
     coAttainmentBody: document.getElementById('coAttainmentBody'),
     inputCoMaxMarks: document.getElementById('inputCoMaxMarks'),
     inputCoL3Pct: document.getElementById('inputCoL3Pct'),
@@ -704,7 +816,9 @@
     inspectorFilename: document.getElementById('inspectorFilename'),
     btnCloseInspector: document.getElementById('btnCloseInspector'),
     imageWrapper: document.getElementById('imageWrapper'),
+    imageStage: document.getElementById('imageStage'),
     inspectorImg: document.getElementById('inspectorImg'),
+    overlayBoxes: document.getElementById('overlayBoxes'),
     btnZoomIn: document.getElementById('btnZoomIn'),
     btnZoomOut: document.getElementById('btnZoomOut'),
     btnZoomReset: document.getElementById('btnZoomReset'),
@@ -715,6 +829,7 @@
     confEnrolment: document.getElementById('confEnrolment'),
     editTotalMarks: document.getElementById('editTotalMarks'),
     rawMarksText: document.getElementById('rawMarksText'),
+    totalMarksSuggestion: document.getElementById('totalMarksSuggestion'),
     editQ1: document.getElementById('editQ1'),
     editQ2: document.getElementById('editQ2'),
     editQ3: document.getElementById('editQ3'),
@@ -725,10 +840,12 @@
     rawQ3Text: document.getElementById('rawQ3Text'),
     rawQ4Text: document.getElementById('rawQ4Text'),
     rawQ5Text: document.getElementById('rawQ5Text'),
+    qMarksSuggestions: document.getElementById('qMarksSuggestions'),
     inspectorQSum: document.getElementById('inspectorQSum'),
     inspectorSumBox: document.getElementById('inspectorSumBox'),
     inspectorSumStatus: document.getElementById('inspectorSumStatus'),
     inspectorFormatBadge: document.getElementById('inspectorFormatBadge'),
+    btnSaveNextFlagged: document.getElementById('btnSaveNextFlagged'),
     btnSaveInspector: document.getElementById('btnSaveInspector'),
     btnDeleteSheetInspector: document.getElementById('btnDeleteSheetInspector'),
     btnPrevSheet: document.getElementById('btnPrevSheet'),
@@ -801,6 +918,7 @@
         total_marks: s.total_marks,
         q_marks: s.q_marks,
         marks_sum: s.marks_sum,
+        field_boxes: s.field_boxes || null,
         q1: s.q1,
         q2: s.q2,
         q3: s.q3,
@@ -827,7 +945,7 @@
           subject_code: state.subjectCodeDeclared || '',
           roster_list: state.rosterList || [],
           roster_details: state.rosterDetails || {},
-          co_config: state.coConfig || { maxMarks: 14, l3Pct: 65, l2Pct: 50 },
+          co_config: normalizeCoConfig(state.coConfig),
           sheets: serializableSheets,
         }),
       });
@@ -846,7 +964,11 @@
   async function loadRecentBatches() {
     if (!el.recentBatchesList) return;
     try {
-      const resp = await fetch(`${state.apiBaseUrl}/v2/history`, {
+      const q = (state.historySearchQuery || '').trim();
+      const url = q
+        ? `${state.apiBaseUrl}/v2/history?q=${encodeURIComponent(q)}`
+        : `${state.apiBaseUrl}/v2/history`;
+      const resp = await fetch(url, {
         method: 'GET',
         headers: { 'X-API-Key': state.apiKey },
         cache: 'no-cache',
@@ -855,22 +977,29 @@
       const data = await resp.json();
       const batches = Array.isArray(data.batches) ? data.batches : [];
       if (batches.length === 0) {
-        el.recentBatchesList.innerHTML = '<div class="recent-empty text-muted">No saved batches yet.</div>';
+        el.recentBatchesList.innerHTML = q
+          ? '<div class="recent-empty text-muted">No batches match search.</div>'
+          : '<div class="recent-empty text-muted">No saved batches yet.</div>';
         return;
       }
 
       el.recentBatchesList.innerHTML = batches.map(b => {
         const dtStr = b.updated_at ? new Date(b.updated_at).toLocaleString() : '';
+        const sizeBadge = b.payload_kb ? `<span>&bull; ${b.payload_kb} KB</span>` : '';
         return `
           <div class="recent-item" data-batch-id="${escapeHtml(b.batch_id)}">
             <div class="recent-item-top">
               <div class="recent-item-title">${escapeHtml(b.exam_name || 'Exam Batch')}</div>
-              <button type="button" class="recent-item-del" data-del-id="${escapeHtml(b.batch_id)}" title="Delete batch">&times;</button>
+              <div class="recent-item-actions">
+                <button type="button" class="recent-item-rename" data-rename-id="${escapeHtml(b.batch_id)}" data-current-name="${escapeHtml(b.exam_name || 'Exam Batch')}" title="Rename batch">&#9998;</button>
+                <button type="button" class="recent-item-del" data-del-id="${escapeHtml(b.batch_id)}" title="Delete batch">&times;</button>
+              </div>
             </div>
             <div class="recent-item-meta">
               <span class="badge badge-primary font-mono">${escapeHtml(b.subject_code || '--')}</span>
               <span>${b.sheet_count || 0} sheets</span>
               <span>&bull; ${b.ok_count || 0} OK</span>
+              ${sizeBadge}
             </div>
             <div class="recent-item-date">${escapeHtml(dtStr)}</div>
           </div>
@@ -879,8 +1008,15 @@
 
       el.recentBatchesList.querySelectorAll('.recent-item').forEach(card => {
         card.addEventListener('click', (e) => {
-          if (e.target.closest('.recent-item-del')) return;
+          if (e.target.closest('.recent-item-del') || e.target.closest('.recent-item-rename')) return;
           openSavedBatch(card.dataset.batchId);
+        });
+      });
+
+      el.recentBatchesList.querySelectorAll('.recent-item-rename').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          renameSavedBatch(btn.dataset.renameId, btn.dataset.currentName);
         });
       });
 
@@ -892,6 +1028,61 @@
       });
     } catch (err) {
       // Server may still be starting up; poll will retry cleanly
+    }
+  }
+
+  async function renameSavedBatch(batchId, currentName) {
+    if (!batchId) return;
+    const nextName = prompt('Enter new batch name:', currentName || 'Exam Batch');
+    if (nextName === null) return;
+    const trimmed = nextName.trim();
+    if (!trimmed) {
+      showToast('Batch name cannot be empty.');
+      return;
+    }
+    try {
+      const resp = await fetch(`${state.apiBaseUrl}/v2/history/${encodeURIComponent(batchId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': state.apiKey,
+        },
+        body: JSON.stringify({ exam_name: trimmed }),
+      });
+      if (resp.ok) {
+        if (state.currentBatchId === batchId) state.examName = trimmed;
+        loadRecentBatches();
+        showToast(`Renamed batch to "${trimmed}".`);
+      } else {
+        showToast('Failed to rename batch.');
+      }
+    } catch (err) {
+      showToast('Failed to rename batch.');
+    }
+  }
+
+  async function pruneOldBatchPreviews() {
+    const daysStr = prompt('Strip cached preview images from batches older than how many days? (Enter 0 to strip previews from ALL saved batches; marks & rosters are preserved)', '30');
+    if (daysStr === null) return;
+    const days = Math.max(0, parseInt(daysStr, 10) || 0);
+    try {
+      const resp = await fetch(`${state.apiBaseUrl}/v2/history/prune-previews`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': state.apiKey,
+        },
+        body: JSON.stringify({ older_than_days: days }),
+      });
+      if (resp.ok) {
+        const res = await resp.json();
+        loadRecentBatches();
+        showToast(`Cleaned ${res.stripped_previews || 0} previews across ${res.pruned_batches || 0} batches (${res.reclaimed_kb || 0} KB reclaimed).`);
+      } else {
+        showToast('Preview cleanup failed.');
+      }
+    } catch (err) {
+      showToast('Preview cleanup failed.');
     }
   }
 
@@ -912,7 +1103,7 @@
       state.subjectCodeDeclared = data.subject_code || '';
       state.rosterList = Array.isArray(data.roster_list) ? data.roster_list : [];
       state.rosterDetails = data.roster_details || {};
-      state.coConfig = data.co_config || { maxMarks: 14, l3Pct: 65, l2Pct: 50 };
+      state.coConfig = normalizeCoConfig(data.co_config || loadSavedCoConfig());
       if (el.inputCoMaxMarks) el.inputCoMaxMarks.value = state.coConfig.maxMarks;
       if (el.inputCoL3Pct) el.inputCoL3Pct.value = state.coConfig.l3Pct;
       if (el.inputCoL2Pct) el.inputCoL2Pct.value = state.coConfig.l2Pct;
@@ -948,6 +1139,22 @@
   if (el.btnRefreshHistory) {
     el.btnRefreshHistory.addEventListener('click', () => loadRecentBatches());
   }
+  if (el.btnPruneHistory) {
+    el.btnPruneHistory.addEventListener('click', () => pruneOldBatchPreviews());
+  }
+  if (el.inputHistorySearch) {
+    let histSearchTimer = null;
+    el.inputHistorySearch.addEventListener('input', (e) => {
+      state.historySearchQuery = e.target.value;
+      clearTimeout(histSearchTimer);
+      histSearchTimer = setTimeout(() => loadRecentBatches(), 180);
+    });
+  }
+
+  // Restore saved CO defaults into View 3 inputs on startup
+  if (el.inputCoMaxMarks) el.inputCoMaxMarks.value = state.coConfig.maxMarks;
+  if (el.inputCoL3Pct) el.inputCoL3Pct.value = state.coConfig.l3Pct;
+  if (el.inputCoL2Pct) el.inputCoL2Pct.value = state.coConfig.l2Pct;
 
   // ============================================================================
   // Backend Health Ping & Settings
@@ -1109,6 +1316,26 @@
     showToast('Class roster cleared.');
   });
 
+  if (el.btnDownloadSampleRoster) {
+    el.btnDownloadSampleRoster.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sampleCsv = [
+        'roll,name,email',
+        '0801CA251001,Aarav Sharma,aarav.sharma@example.edu',
+        '0801CA251002,Diya Patel,diya.patel@example.edu',
+        '0801CA251003,Rohan Verma,rohan.verma@example.edu',
+      ].join('\r\n');
+      const blob = new Blob([sampleCsv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'sample_roster.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Downloaded sample_roster.csv');
+    });
+  }
+
   // Sheet Files Drag & Drop
   el.btnBrowseSheets.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1142,26 +1369,94 @@
     stageFiles(Array.from(e.target.files));
   });
 
-  function stageFiles(files) {
-    const validExts = ['.jpg', '.jpeg', '.png', '.webp'];
-    const imageFiles = files.filter(f => {
-      const ext = f.name.substring(f.name.lastIndexOf('.')).toLowerCase();
-      return validExts.includes(ext);
+  function revokeStagedObjectUrls() {
+    (state.stagedObjectUrls || []).forEach(u => {
+      try { URL.revokeObjectURL(u); } catch (e) {}
+    });
+    state.stagedObjectUrls = [];
+  }
+
+  function dataUrlToBlob(b64Data, mime = 'image/jpeg') {
+    const bin = atob(b64Data);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+
+  async function stageFiles(files) {
+    const validImageExts = ['.jpg', '.jpeg', '.png', '.webp'];
+    const incoming = [];
+    const pdfFiles = [];
+
+    files.forEach(f => {
+      const dotIdx = f.name.lastIndexOf('.');
+      const ext = dotIdx >= 0 ? f.name.substring(dotIdx).toLowerCase() : '';
+      if (validImageExts.includes(ext)) {
+        incoming.push(f);
+      } else if (ext === '.pdf' || f.type === 'application/pdf') {
+        pdfFiles.push(f);
+      }
     });
 
-    if (imageFiles.length === 0) {
-      showToast('Please select valid image files (.png, .jpg, .webp)');
+    if (pdfFiles.length > 0) {
+      showToast(`Extracting pages from ${pdfFiles.length} PDF bundle(s)...`, 4000);
+      for (const pdfFile of pdfFiles) {
+        try {
+          const fd = new FormData();
+          fd.append('file', pdfFile);
+          fd.append('scale', '2.0');
+          const resp = await fetch(`${state.apiBaseUrl}/v2/convert-pdf`, {
+            method: 'POST',
+            headers: { 'X-API-Key': state.apiKey },
+            body: fd,
+          });
+          if (!resp.ok) {
+            const errJson = await resp.json().catch(() => ({}));
+            throw new Error(errJson.detail || `HTTP ${resp.status}`);
+          }
+          const pdfRes = await resp.json();
+          const stem = pdfFile.name.replace(/\.pdf$/i, '');
+          (pdfRes.pages || []).forEach(pg => {
+            if (!pg.base64_data) return;
+            const blob = dataUrlToBlob(pg.base64_data, 'image/jpeg');
+            const pgName = `${stem}_p${String(pg.page_number || 1).padStart(3, '0')}.jpg`;
+            incoming.push(new File([blob], pgName, { type: 'image/jpeg' }));
+          });
+          showToast(`Loaded ${pdfRes.total_pages || 0} pages from ${pdfFile.name}.`);
+        } catch (err) {
+          showToast(`Could not split PDF "${pdfFile.name}": ${err.message}`);
+        }
+      }
+    }
+
+    if (incoming.length === 0) {
+      if (pdfFiles.length === 0) {
+        showToast('Please select valid image (.png, .jpg, .webp) or .pdf files');
+      }
       return;
     }
 
-    state.stagedFiles = [...state.stagedFiles, ...imageFiles];
+    const existingNames = new Set(state.stagedFiles.map(f => f.name.toLowerCase()));
+    let dupCount = 0;
+    incoming.forEach(f => {
+      if (existingNames.has(f.name.toLowerCase())) dupCount++;
+      existingNames.add(f.name.toLowerCase());
+    });
+
+    state.stagedFiles = [...state.stagedFiles, ...incoming];
     renderStagedFiles();
     updateStartButtonState();
+    if (dupCount > 0) {
+      showToast(`Warning: ${dupCount} file(s) share an existing filename. Use × on thumbnails to remove duplicates.`, 4500);
+    }
   }
 
   function renderStagedFiles() {
+    revokeStagedObjectUrls();
     if (state.stagedFiles.length === 0) {
       el.stagedFilesContainer.style.display = 'none';
+      el.stagedThumbs.innerHTML = '';
       return;
     }
 
@@ -1169,16 +1464,47 @@
     el.stagedCountLabel.textContent = `${state.stagedFiles.length} sheets selected`;
     el.stagedThumbs.innerHTML = '';
 
-    // Render up to 24 thumbnails for performance
+    const seenNames = new Set();
+    const dupSet = new Set();
+    state.stagedFiles.forEach(f => {
+      const k = f.name.toLowerCase();
+      if (seenNames.has(k)) dupSet.add(k);
+      seenNames.add(k);
+    });
+
     const renderLimit = Math.min(state.stagedFiles.length, 24);
     for (let i = 0; i < renderLimit; i++) {
       const f = state.stagedFiles[i];
       const item = document.createElement('div');
       item.className = 'thumb-item';
+
       const img = document.createElement('img');
-      img.src = URL.createObjectURL(f);
+      const objUrl = URL.createObjectURL(f);
+      state.stagedObjectUrls.push(objUrl);
+      img.src = objUrl;
       img.title = f.name;
       item.appendChild(img);
+
+      if (dupSet.has(f.name.toLowerCase())) {
+        const dupBadge = document.createElement('span');
+        dupBadge.className = 'thumb-dup-badge';
+        dupBadge.textContent = 'Dup name';
+        item.appendChild(dupBadge);
+      }
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'thumb-remove-btn';
+      removeBtn.title = `Remove ${f.name}`;
+      removeBtn.innerHTML = '&times;';
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.stagedFiles.splice(i, 1);
+        renderStagedFiles();
+        updateStartButtonState();
+      });
+      item.appendChild(removeBtn);
+
       el.stagedThumbs.appendChild(item);
     }
   }
@@ -1266,8 +1592,103 @@
   });
 
   // ============================================================================
-  // Batch Execution Pipeline (View 2)
+  // Batch Execution Pipeline (View 2) + Unified Single-Sheet Predict Helper
   // ============================================================================
+  function applyPredictResultToSheet(item, data) {
+    item.status = 'DONE';
+    item.error = null;
+    item.format_id = data.format_id || data.detected_format || 'UNKNOWN';
+    item.enrolment = data.enrolment || {};
+    item.subject_code = data.subject_code || {};
+    item.total_marks = data.total_marks || {};
+    item.field_boxes = data.field_boxes || null;
+    item.rescan_recommended = Boolean(data.rescan_recommended);
+    if (data.image_preview) {
+      if (item.thumbUrl && typeof item.thumbUrl === 'string' && item.thumbUrl.startsWith('blob:')) {
+        try { URL.revokeObjectURL(item.thumbUrl); } catch (e) {}
+      }
+      item.thumbUrl = data.image_preview;
+    }
+
+    item.final_enrolment = (item.enrolment.value || '').toUpperCase();
+    item.final_total_marks = (item.total_marks.value !== undefined && item.total_marks.value !== null) ? item.total_marks.value : '';
+
+    const qList = Array.isArray(data.q_marks) ? data.q_marks : (Array.isArray(data.question_marks) ? data.question_marks : []);
+    item.q_marks = qList;
+    for (let qi = 1; qi <= 5; qi++) {
+      item[`q${qi}`] = '';
+    }
+    qList.forEach((qm, idx) => {
+      const num = qm.q !== undefined ? qm.q : (qm.q_number !== undefined ? qm.q_number : (qm.question !== undefined ? qm.question : (idx + 1)));
+      if (num >= 1 && num <= 5) {
+        item[`q${num}`] = (qm.value !== undefined && qm.value !== null) ? qm.value : '';
+      }
+    });
+    item.marks_sum = data.marks_sum || null;
+
+    const hasEnrolVal = Boolean(item.enrolment && item.enrolment.value);
+    const hasTotalVal = Boolean(item.total_marks && item.total_marks.value !== null && item.total_marks.value !== undefined);
+    const hasValues = hasEnrolVal || hasTotalVal;
+    const pageFlag = Boolean(data.page_status === 'CUT_OFF' || data.page_status === 'NOT_FOUND' ||
+      (Array.isArray(data.review_reasons) && data.review_reasons.some(r => r.startsWith('PAGE_') || r === 'PAGE_CUT_OFF_OR_UNRECOGNISED')));
+
+    const isUnrecognised = (item.format_id === 'UNKNOWN') || (!hasValues) || pageFlag || item.rescan_recommended;
+    item.review_reasons = Array.isArray(data.review_reasons) ? [...data.review_reasons] : [];
+    item.is_confirmed = false;
+
+    if (isUnrecognised) {
+      item.rescan_recommended = true;
+      item.needs_review = true;
+      if (!item.review_reasons.includes('SHEET_NOT_RECOGNISED')) {
+        item.review_reasons.unshift('SHEET_NOT_RECOGNISED');
+      }
+    } else {
+      const eReview = Boolean(item.enrolment.needs_review);
+      const aReview = Boolean(data.alignment && data.alignment.needs_review);
+      const tmFlags = Array.isArray(item.total_marks.flags) ? item.total_marks.flags : [];
+      const tmReview = tmFlags.includes('needs_review') ||
+        (Array.isArray(data.review_reasons) && data.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW')));
+      item.needs_review = eReview || aReview || tmReview;
+    }
+  }
+
+  async function processSingleSheetItem(item, markUnrecognisedOnFail = false) {
+    try {
+      const uploadFile = await prepareImageForUpload(item.file);
+      const formData = new FormData();
+      formData.append('file', uploadFile);
+      formData.append('extract_total_marks', 'true');
+      formData.append('extract_question_marks', 'true');
+      if (state.subjectCodeDeclared) {
+        formData.append('subject_code_declared', state.subjectCodeDeclared);
+      }
+
+      const resp = await fetch(`${state.apiBaseUrl}/v2/predict`, {
+        method: 'POST',
+        headers: {
+          'X-API-Key': state.apiKey || 'ep_admin_master_secret_key_deploy2'
+        },
+        body: formData
+      });
+
+      if (!resp.ok) {
+        throw new Error(`Server returned HTTP ${resp.status}`);
+      }
+
+      const data = await resp.json();
+      applyPredictResultToSheet(item, data);
+      return true;
+    } catch (err) {
+      item.status = 'FAILED';
+      item.error = err.message || 'Network / Inference error';
+      item.is_confirmed = false;
+      item.needs_review = true;
+      item.rescan_recommended = true;
+      item.review_reasons = markUnrecognisedOnFail ? ['SHEET_NOT_RECOGNISED', 'API_ERROR'] : ['API_ERROR'];
+      return false;
+    }
+  }
+
   el.btnStartProcessing.addEventListener('click', () => {
     state.examName = el.inputExamName.value.trim() || 'Exam Batch';
     state.subjectCodeDeclared = el.inputSubjectCode.value.trim().toUpperCase();
@@ -1284,12 +1705,20 @@
     startBatchProcessing();
   });
 
+  function formatEtaSeconds(sec) {
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    const rounded = Math.ceil(sec);
+    if (rounded < 60) return `~${rounded}s left`;
+    const mins = Math.floor(rounded / 60);
+    const rem = rounded % 60;
+    return `~${mins}m ${rem}s left`;
+  }
+
   async function startBatchProcessing() {
     state.isProcessing = true;
     state.cancelRequested = false;
     state.currentBatchId = null;
 
-    // Initialize processed sheets array
     state.processedSheets = state.stagedFiles.map((f, idx) => ({
       id: idx + 1,
       file: f,
@@ -1300,6 +1729,7 @@
       enrolment: null,
       subject_code: null,
       total_marks: null,
+      field_boxes: null,
       format_id: null,
       needs_review: false,
       rescan_recommended: false,
@@ -1314,111 +1744,60 @@
     renderProcessingQueue();
 
     let completedCount = 0;
+    let nextIdx = 0;
     const total = state.processedSheets.length;
+    const batchStartMs = performance.now();
+    const concurrency = Math.min(2, total);
 
-    for (let i = 0; i < total; i++) {
-      if (state.cancelRequested) break;
-
-      const item = state.processedSheets[i];
-      item.status = 'READING';
-      updateQueueItemView(item);
-
-      el.procProgressTitle.textContent = `Reading ${item.filename}...`;
-      el.procProgressFraction.textContent = `${completedCount} / ${total} completed`;
-      el.procProgressPct.textContent = `${Math.round((completedCount / total) * 100)}%`;
-      el.procProgressBar.style.width = `${Math.round((completedCount / total) * 100)}%`;
-
-      try {
-        // Preprocess file for safe, efficient upload
-        const uploadFile = await prepareImageForUpload(item.file);
-        const formData = new FormData();
-        formData.append('file', uploadFile);
-        formData.append('extract_total_marks', 'true');
-        formData.append('extract_question_marks', 'true');
-
-        const resp = await fetch(`${state.apiBaseUrl}/v2/predict`, {
-          method: 'POST',
-          headers: {
-            'X-API-Key': state.apiKey || 'ep_admin_master_secret_key_deploy2'
-          },
-          body: formData
-        });
-
-        if (!resp.ok) {
-          throw new Error(`Server returned HTTP ${resp.status}`);
-        }
-
-        const data = await resp.json();
-        item.status = 'DONE';
-        item.format_id = data.format_id || data.detected_format || 'UNKNOWN';
-        item.enrolment = data.enrolment || {};
-        item.subject_code = data.subject_code || {};
-        item.total_marks = data.total_marks || {};
-        item.rescan_recommended = Boolean(data.rescan_recommended);
-        if (data.image_preview) {
-          item.thumbUrl = data.image_preview;
-        }
-
-        item.final_enrolment = (item.enrolment.value || '').toUpperCase();
-        item.final_total_marks = (item.total_marks.value !== undefined && item.total_marks.value !== null) ? item.total_marks.value : '';
-
-        // Question marks q1..q5 mapping if returned
-        const qList = Array.isArray(data.q_marks) ? data.q_marks : (Array.isArray(data.question_marks) ? data.question_marks : []);
-        item.q_marks = qList;
-        for (let i = 1; i <= 5; i++) {
-          item[`q${i}`] = '';
-        }
-        qList.forEach((qm, idx) => {
-          const num = qm.q !== undefined ? qm.q : (qm.q_number !== undefined ? qm.q_number : (qm.question !== undefined ? qm.question : (idx + 1)));
-          if (num >= 1 && num <= 5) {
-            item[`q${num}`] = (qm.value !== undefined && qm.value !== null) ? qm.value : '';
-          }
-        });
-        item.marks_sum = data.marks_sum || null;
-
-        // Check if layout UNKNOWN, no values, or page flag
-        const hasEnrolVal = Boolean(item.enrolment && item.enrolment.value);
-        const hasTotalVal = Boolean(item.total_marks && item.total_marks.value !== null && item.total_marks.value !== undefined);
-        const hasValues = hasEnrolVal || hasTotalVal;
-        const pageFlag = Boolean(data.page_status === 'CUT_OFF' || data.page_status === 'NOT_FOUND' ||
-          (Array.isArray(data.review_reasons) && data.review_reasons.some(r => r.startsWith('PAGE_') || r === 'PAGE_CUT_OFF_OR_UNRECOGNISED')));
-
-        const isUnrecognised = (item.format_id === 'UNKNOWN') || (!hasValues) || pageFlag || item.rescan_recommended;
-        item.review_reasons = Array.isArray(data.review_reasons) ? [...data.review_reasons] : [];
-
-        if (isUnrecognised) {
-          item.rescan_recommended = true;
-          item.needs_review = true;
-          if (!item.review_reasons.includes('SHEET_NOT_RECOGNISED')) {
-            item.review_reasons.unshift('SHEET_NOT_RECOGNISED');
-          }
-        } else {
-          const eReview = Boolean(item.enrolment.needs_review);
-          const aReview = Boolean(data.alignment && data.alignment.needs_review);
-          const tmFlags = Array.isArray(item.total_marks.flags) ? item.total_marks.flags : [];
-          const tmReview = tmFlags.includes('needs_review') ||
-            (Array.isArray(data.review_reasons) && data.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW')));
-          item.needs_review = eReview || aReview || tmReview;
-        }
-
-      } catch (err) {
-        item.status = 'FAILED';
-        item.error = err.message || 'Network / Inference error';
-        item.needs_review = true;
-        item.rescan_recommended = true;
-        item.review_reasons = ['API_ERROR'];
+    const refreshProgress = (activeFilename) => {
+      const pct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
+      if (activeFilename) {
+        el.procProgressTitle.textContent = `Reading ${activeFilename}...`;
       }
-
-      completedCount++;
-      updateQueueItemView(item);
-
       el.procProgressFraction.textContent = `${completedCount} / ${total} completed`;
-      el.procProgressPct.textContent = `${Math.round((completedCount / total) * 100)}%`;
-      el.procProgressBar.style.width = `${Math.round((completedCount / total) * 100)}%`;
+      el.procProgressPct.textContent = `${pct}%`;
+      el.procProgressBar.style.width = `${pct}%`;
+      if (el.procProgressEta) {
+        if (completedCount >= 1 && completedCount < total) {
+          const elapsedSec = (performance.now() - batchStartMs) / 1000;
+          const secPerSheet = elapsedSec / completedCount;
+          el.procProgressEta.textContent = formatEtaSeconds((total - completedCount) * secPerSheet);
+        } else {
+          el.procProgressEta.textContent = '';
+        }
+      }
+    };
+
+    refreshProgress(state.processedSheets[0] ? state.processedSheets[0].filename : '');
+
+    async function runWorker() {
+      while (!state.cancelRequested) {
+        const myIdx = nextIdx;
+        nextIdx++;
+        if (myIdx >= total) break;
+
+        const item = state.processedSheets[myIdx];
+        item.status = 'READING';
+        updateQueueItemView(item);
+        refreshProgress(item.filename);
+
+        await processSingleSheetItem(item, false);
+
+        completedCount++;
+        updateQueueItemView(item);
+        refreshProgress(null);
+      }
     }
+
+    const workers = [];
+    for (let w = 0; w < concurrency; w++) {
+      workers.push(runWorker());
+    }
+    await Promise.all(workers);
 
     state.isProcessing = false;
     el.procProgressTitle.textContent = state.cancelRequested ? 'Processing stopped.' : 'Batch processing complete!';
+    if (el.procProgressEta) el.procProgressEta.textContent = '';
     el.btnCancelProcessing.style.display = 'none';
     el.btnProceedToReview.style.display = 'inline-flex';
 
@@ -1428,9 +1807,10 @@
     // Save processed batch snapshot into SQLite history
     await saveCurrentBatchToHistory();
 
-    // Automatically transition to Review view if all completed
-    if (!state.cancelRequested) {
-      setTimeout(() => switchView('REVIEW'), 800);
+    // Automatically transition to Review view if all completed cleanly without failures
+    const anyFailed = state.processedSheets.some(s => s.status === 'FAILED');
+    if (!state.cancelRequested && !anyFailed) {
+      setTimeout(() => switchView('REVIEW'), 700);
     }
   }
 
@@ -1457,6 +1837,21 @@
     });
   }
 
+  async function retryQueueItem(sheetId) {
+    const item = state.processedSheets.find(s => s.id === sheetId);
+    if (!item || !item.file || item.status === 'READING') return;
+    item.status = 'READING';
+    updateQueueItemView(item);
+    const ok = await processSingleSheetItem(item, false);
+    updateQueueItemView(item);
+    evaluateBatchLevelQuality();
+    if (el.viewReview && el.viewReview.classList.contains('active')) {
+      renderReviewDashboard();
+    }
+    await saveCurrentBatchToHistory();
+    showToast(ok ? `Retried #${item.id}: read succeeded.` : `Retry failed for #${item.id}.`);
+  }
+
   function updateQueueItemView(item) {
     const statusContainer = document.getElementById(`queue-status-${item.id}`);
     if (!statusContainer) return;
@@ -1474,7 +1869,11 @@
         statusContainer.innerHTML = '<span class="badge badge-success">Done (OK)</span>';
       }
     } else if (item.status === 'FAILED') {
-      statusContainer.innerHTML = `<span class="badge badge-danger">Failed</span> <button class="btn-text-danger btn-retry" data-id="${item.id}">Retry</button>`;
+      statusContainer.innerHTML = `<span class="badge badge-danger" title="${escapeHtml(item.error || '')}">Failed</span> <button type="button" class="btn-text-danger btn-retry" data-id="${item.id}">Retry</button>`;
+      const retryBtn = statusContainer.querySelector('.btn-retry');
+      if (retryBtn) {
+        retryBtn.addEventListener('click', () => retryQueueItem(item.id));
+      }
     }
   }
 
@@ -1611,13 +2010,60 @@
     renderReviewTable();
   }
 
-  function renderCoAttainmentSummary() {
+  function renderCoQuestionMapBar() {
+    if (!el.coQuestionMapBar) return;
+    state.coConfig = normalizeCoConfig(state.coConfig);
+    el.coQuestionMapBar.innerHTML = `<span class="font-medium text-muted">Q &rarr; CO &amp; Max Marks:</span>` + state.coConfig.questions.map((qm, idx) => {
+      const opts = [1, 2, 3, 4, 5].map(c => {
+        const coVal = `CO${c}`;
+        return `<option value="${coVal}" ${qm.co === coVal ? 'selected' : ''}>${coVal}</option>`;
+      }).join('');
+      return `
+        <span class="co-qmap-chip">
+          <strong>Q${qm.q}</strong>
+          <select class="co-map-select" data-qidx="${idx}">${opts}</select>
+          <span class="text-muted">T</span>
+          <input type="number" class="form-input mono co-qmax-input" data-qidx="${idx}" value="${qm.maxMarks}" min="1" max="100" step="0.5" />
+        </span>
+      `;
+    }).join('');
+
+    el.coQuestionMapBar.querySelectorAll('.co-map-select').forEach(sel => {
+      sel.addEventListener('change', (e) => {
+        const i = parseInt(e.target.dataset.qidx, 10);
+        if (!Number.isNaN(i) && state.coConfig.questions[i]) {
+          state.coConfig.questions[i].co = e.target.value;
+          persistCoConfig(state.coConfig);
+          renderCoAttainmentSummary();
+          saveCurrentBatchToHistory();
+        }
+      });
+    });
+
+    el.coQuestionMapBar.querySelectorAll('.co-qmax-input').forEach(inp => {
+      inp.addEventListener('input', (e) => {
+        const i = parseInt(e.target.dataset.qidx, 10);
+        const val = parseFloat(e.target.value);
+        if (!Number.isNaN(i) && state.coConfig.questions[i] && val > 0) {
+          state.coConfig.questions[i].maxMarks = val;
+          persistCoConfig(state.coConfig);
+          renderCoAttainmentSummary(false);
+        }
+      });
+      inp.addEventListener('change', () => saveCurrentBatchToHistory());
+    });
+  }
+
+  function renderCoAttainmentSummary(rebuildMapBar = true) {
     if (!el.coAttainmentBody) return;
+    state.coConfig = normalizeCoConfig(state.coConfig);
     if (el.inputCoMaxMarks) state.coConfig.maxMarks = parseFloat(el.inputCoMaxMarks.value) || 14;
     if (el.inputCoL3Pct) state.coConfig.l3Pct = parseFloat(el.inputCoL3Pct.value) || 65;
     if (el.inputCoL2Pct) state.coConfig.l2Pct = parseFloat(el.inputCoL2Pct.value) || 50;
     if (el.lblCoL3) el.lblCoL3.textContent = state.coConfig.l3Pct;
     if (el.lblCoL2) el.lblCoL2.textContent = state.coConfig.l2Pct;
+
+    if (rebuildMapBar) renderCoQuestionMapBar();
 
     const { coStats } = computeCoAttainment(state.processedSheets, state.rosterDetails, state.coConfig);
 
@@ -1631,6 +2077,7 @@
       <tr>
         <td>${st.co}</td>
         <td>${st.question}</td>
+        <td class="font-mono">${st.maxMarks}</td>
         <td>${st.attempted}</td>
         <td>${st.avgMarks === null ? '--' : st.avgMarks.toFixed(2)}</td>
         <td>${st.avgPct === null ? '--' : st.avgPct.toFixed(1) + '%'}</td>
@@ -1651,9 +2098,28 @@
     });
   }
 
-  [el.inputCoMaxMarks, el.inputCoL3Pct, el.inputCoL2Pct].forEach(inp => {
+  if (el.inputCoMaxMarks) {
+    el.inputCoMaxMarks.addEventListener('input', () => {
+      const val = parseFloat(el.inputCoMaxMarks.value);
+      if (val > 0) {
+        state.coConfig = normalizeCoConfig(state.coConfig);
+        state.coConfig.maxMarks = val;
+        state.coConfig.questions.forEach(q => { q.maxMarks = val; });
+        persistCoConfig(state.coConfig);
+        renderCoAttainmentSummary(true);
+      }
+    });
+    el.inputCoMaxMarks.addEventListener('change', () => saveCurrentBatchToHistory());
+  }
+
+  [el.inputCoL3Pct, el.inputCoL2Pct].forEach(inp => {
     if (inp) {
-      inp.addEventListener('input', () => renderCoAttainmentSummary());
+      inp.addEventListener('input', () => {
+        state.coConfig.l3Pct = parseFloat(el.inputCoL3Pct?.value) || 65;
+        state.coConfig.l2Pct = parseFloat(el.inputCoL2Pct?.value) || 50;
+        persistCoConfig(state.coConfig);
+        renderCoAttainmentSummary(false);
+      });
       inp.addEventListener('change', () => saveCurrentBatchToHistory());
     }
   });
@@ -1689,13 +2155,70 @@
     }
   }
 
+  function computeSheetSumBadge(sheet) {
+    const qVals = [1, 2, 3, 4, 5].map(n => parseMarkNum(sheet[`q${n}`]));
+    const hasAnyQ = qVals.some(v => v !== null);
+    const tot = parseMarkNum(sheet.final_total_marks);
+    if (!hasAnyQ || tot === null) return null;
+
+    const sum = qVals.reduce((acc, v) => acc + (v || 0), 0);
+    const roundedSum = Math.floor(sum + 0.5);
+    const sumLabel = Number.isInteger(sum) ? String(sum) : sum.toFixed(1);
+    const totIsInt = Math.abs(tot - Math.round(tot)) < 0.01;
+
+    if (Math.abs(sum - tot) < 0.01 || Math.abs(roundedSum - tot) < 0.01) {
+      return { cls: 'sum-pill-ok', text: `Σ=${sumLabel} ✓`, title: `Q1–Q5 sum (${sumLabel}) matches Total (${tot})` };
+    }
+    if (totIsInt && (Math.abs((tot - roundedSum) - 1) < 0.01 || Math.abs((tot - roundedSum) - 2) < 0.01)) {
+      const diff = Math.round(tot - roundedSum);
+      return { cls: 'sum-pill-grace', text: `Σ=${sumLabel} (+${diff})`, title: `Possible +${diff} grace marks (sum ${sumLabel} vs Total ${tot})` };
+    }
+    return { cls: 'sum-pill-bad', text: `Σ=${sumLabel} ≠ ${tot}`, title: `Mismatch: Q1–Q5 sum (${sumLabel}) vs Total (${tot})` };
+  }
+
+  function statusRank(sheet) {
+    if (sheet.rescan_recommended) return 0;
+    if (sheet.needs_review && !sheet.is_confirmed) return 1;
+    return 2;
+  }
+
+  function updateSortIndicators() {
+    document.querySelectorAll('.sortable-th').forEach(th => {
+      const ind = th.querySelector('.sort-indicator');
+      if (!ind) return;
+      if (th.dataset.sort === state.sortBy) {
+        ind.textContent = state.sortDir === 'asc' ? '▲' : '▼';
+      } else {
+        ind.textContent = '';
+      }
+    });
+  }
+
+  document.querySelectorAll('.sortable-th').forEach(th => {
+    th.addEventListener('click', () => {
+      const col = th.dataset.sort;
+      if (!col) return;
+      if (state.sortBy === col) {
+        state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        state.sortBy = col;
+        state.sortDir = 'asc';
+      }
+      renderReviewTable();
+    });
+  });
+
   function renderReviewTable() {
     el.reviewTableBody.innerHTML = '';
+    updateSortIndicators();
 
     const query = state.searchQuery.toLowerCase().trim();
     const filtered = state.processedSheets.filter(sheet => {
-      // 1. Search Query Filter
-      if (query && !sheet.final_enrolment.toLowerCase().includes(query)) {
+      const rollStr = String(sheet.final_enrolment || '').toLowerCase();
+      const rKey = String(sheet.final_enrolment || '').trim().toUpperCase();
+      const nameStr = String((state.rosterDetails[rKey] && state.rosterDetails[rKey].name) || '').toLowerCase();
+      // 1. Search Query Filter (roll or student name)
+      if (query && !rollStr.includes(query) && !nameStr.includes(query)) {
         return false;
       }
       // 2. Status Chip Filter
@@ -1709,6 +2232,24 @@
         return sheet.rescan_recommended;
       }
       return true; // 'ALL'
+    });
+
+    const dir = state.sortDir === 'desc' ? -1 : 1;
+    filtered.sort((a, b) => {
+      if (state.sortBy === 'roll') {
+        return String(a.final_enrolment || '').localeCompare(String(b.final_enrolment || '')) * dir;
+      }
+      if (state.sortBy === 'marks') {
+        const ma = parseMarkNum(a.final_total_marks);
+        const mb = parseMarkNum(b.final_total_marks);
+        const va = ma === null ? -Infinity : ma;
+        const vb = mb === null ? -Infinity : mb;
+        return (va - vb) * dir;
+      }
+      if (state.sortBy === 'status') {
+        return (statusRank(a) - statusRank(b)) * dir;
+      }
+      return ((a.id || 0) - (b.id || 0)) * dir;
     });
 
     if (filtered.length === 0) {
@@ -1752,13 +2293,25 @@
         }).join('') + `</div>`;
       }
 
+      const rollKey = String(sheet.final_enrolment || '').trim().toUpperCase();
+      const studentName = (sheet.student_name || (state.rosterDetails[rollKey] && state.rosterDetails[rollKey].name) || '').trim();
+      const studentSubHtml = studentName
+        ? `<div class="roster-student-sub" title="${escapeHtml(studentName)}">${escapeHtml(studentName)}</div>`
+        : '';
+
+      const sumBadge = computeSheetSumBadge(sheet);
+      const sumBadgeHtml = sumBadge
+        ? `<span class="sum-pill ${sumBadge.cls}" title="${escapeHtml(sumBadge.title)}">${escapeHtml(sumBadge.text)}</span>`
+        : '';
+
       tr.innerHTML = `
         <td class="font-mono text-muted">${sheet.id}</td>
         <td class="no-print">
           <img src="${sheet.thumbUrl}" class="table-thumb" title="Click to inspect" data-id="${sheet.id}" />
         </td>
         <td class="roll-cell ${isDuplicate ? 'roll-duplicate' : ''}">
-          <input type="text" value="${sheet.final_enrolment}" class="form-input mono uppercase inline-roll-input" data-id="${sheet.id}" style="width: 140px; padding: 4px 6px;" />
+          <input type="text" value="${escapeHtml(sheet.final_enrolment)}" class="form-input mono uppercase inline-roll-input" data-id="${sheet.id}" style="width: 145px; padding: 4px 6px;" />
+          ${studentSubHtml}
         </td>
         <td class="qmarks-cell">
           <input type="number" step="0.5" min="0" max="70" value="${sheet.q1 !== undefined && sheet.q1 !== null ? sheet.q1 : ''}" class="form-input mono inline-q-input" data-id="${sheet.id}" data-q="1" placeholder="-" />
@@ -1776,7 +2329,10 @@
           <input type="number" step="0.5" min="0" max="70" value="${sheet.q5 !== undefined && sheet.q5 !== null ? sheet.q5 : ''}" class="form-input mono inline-q-input" data-id="${sheet.id}" data-q="5" placeholder="-" />
         </td>
         <td class="marks-cell">
-          <input type="number" value="${sheet.final_total_marks}" min="0" max="100" step="0.5" class="form-input mono inline-marks-input" data-id="${sheet.id}" style="width: 80px; padding: 4px 6px;" />
+          <div class="marks-cell-wrap">
+            <input type="number" value="${sheet.final_total_marks}" min="0" max="100" step="0.5" class="form-input mono inline-marks-input" data-id="${sheet.id}" style="width: 82px; padding: 4px 6px;" />
+            ${sumBadgeHtml}
+          </div>
         </td>
         <td class="no-print">${statusHtml}</td>
         <td class="reason-cell">${reasonTags || '<span class="text-muted" style="font-size: 0.8rem;">Clean reading</span>'}</td>
@@ -1866,88 +2422,16 @@
       if (!file) return;
       sheet.file = file;
       sheet.filename = file.name;
+      if (sheet.thumbUrl && typeof sheet.thumbUrl === 'string' && sheet.thumbUrl.startsWith('blob:')) {
+        try { URL.revokeObjectURL(sheet.thumbUrl); } catch (err) {}
+      }
       sheet.thumbUrl = URL.createObjectURL(file);
       sheet.status = 'READING';
       showToast(`Rescanning Sheet #${sheet.id} (${file.name})...`);
       renderReviewDashboard();
 
-      try {
-        const uploadFile = await prepareImageForUpload(file);
-        const formData = new FormData();
-        formData.append('file', uploadFile);
-        formData.append('extract_total_marks', 'true');
-        formData.append('extract_question_marks', 'true');
-
-        const resp = await fetch(`${state.apiBaseUrl}/v2/predict`, {
-          method: 'POST',
-          headers: {
-            'X-API-Key': state.apiKey || 'ep_admin_master_secret_key_deploy2'
-          },
-          body: formData
-        });
-
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-
-        sheet.status = 'DONE';
-        sheet.format_id = data.format_id || data.detected_format || 'UNKNOWN';
-        sheet.enrolment = data.enrolment || {};
-        sheet.subject_code = data.subject_code || {};
-        sheet.total_marks = data.total_marks || {};
-        sheet.rescan_recommended = Boolean(data.rescan_recommended);
-        if (data.image_preview) {
-          sheet.thumbUrl = data.image_preview;
-        }
-
-        const hasEnrolVal = Boolean(sheet.enrolment && sheet.enrolment.value);
-        const hasTotalVal = Boolean(sheet.total_marks && sheet.total_marks.value !== null && sheet.total_marks.value !== undefined);
-        const hasValues = hasEnrolVal || hasTotalVal;
-        const pageFlag = Boolean(data.page_status === 'CUT_OFF' || data.page_status === 'NOT_FOUND' ||
-          (Array.isArray(data.review_reasons) && data.review_reasons.some(r => r.startsWith('PAGE_') || r === 'PAGE_CUT_OFF_OR_UNRECOGNISED')));
-
-        const isUnrecognised = (sheet.format_id === 'UNKNOWN') || (!hasValues) || pageFlag || sheet.rescan_recommended;
-        sheet.review_reasons = Array.isArray(data.review_reasons) ? [...data.review_reasons] : [];
-
-        sheet.is_confirmed = false;
-        if (isUnrecognised) {
-          sheet.rescan_recommended = true;
-          sheet.needs_review = true;
-          if (!sheet.review_reasons.includes('SHEET_NOT_RECOGNISED')) {
-            sheet.review_reasons.unshift('SHEET_NOT_RECOGNISED');
-          }
-        } else {
-          const eReview = Boolean(sheet.enrolment.needs_review);
-          const aReview = Boolean(data.alignment && data.alignment.needs_review);
-          const tmFlags = Array.isArray(sheet.total_marks.flags) ? sheet.total_marks.flags : [];
-          const tmReview = tmFlags.includes('needs_review') ||
-            (Array.isArray(data.review_reasons) && data.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW')));
-          sheet.needs_review = eReview || aReview || tmReview;
-        }
-
-        sheet.final_enrolment = (sheet.enrolment.value || '').toUpperCase();
-        sheet.final_total_marks = (sheet.total_marks.value !== undefined && sheet.total_marks.value !== null) ? sheet.total_marks.value : '';
-        const qList = Array.isArray(data.q_marks) ? data.q_marks : (Array.isArray(data.question_marks) ? data.question_marks : []);
-        sheet.q_marks = qList;
-        for (let i = 1; i <= 5; i++) {
-          sheet[`q${i}`] = '';
-        }
-        qList.forEach((qm, idx) => {
-          const num = qm.q !== undefined ? qm.q : (qm.q_number !== undefined ? qm.q_number : (qm.question !== undefined ? qm.question : (idx + 1)));
-          if (num >= 1 && num <= 5) {
-            sheet[`q${num}`] = (qm.value !== undefined && qm.value !== null) ? qm.value : '';
-          }
-        });
-        sheet.marks_sum = data.marks_sum || null;
-        showToast(`Rescan complete for Sheet #${sheet.id}`);
-      } catch (err) {
-        sheet.status = 'FAILED';
-        sheet.error = err.message;
-        sheet.is_confirmed = false;
-        sheet.rescan_recommended = true;
-        sheet.needs_review = true;
-        sheet.review_reasons = ['SHEET_NOT_RECOGNISED', 'API_ERROR'];
-        showToast(`Rescan failed: ${err.message}`);
-      }
+      const ok = await processSingleSheetItem(sheet, true);
+      showToast(ok ? `Rescan complete for Sheet #${sheet.id}` : `Rescan failed: ${sheet.error}`);
       evaluateBatchLevelQuality();
       renderReviewDashboard();
       await saveCurrentBatchToHistory();
@@ -1980,8 +2464,104 @@
   });
 
   // ============================================================================
-  // Sheet Inspector Modal (View 4) + Zoom/Pan + Delete Sheet
+  // Sheet Inspector Modal (View 4) + Zoom/Pan + Overlays + Suggestions + Hotkeys
   // ============================================================================
+  function isSheetFlagged(s) {
+    return Boolean(s && (s.rescan_recommended || (s.needs_review && !s.is_confirmed)));
+  }
+
+  function findNextFlaggedIndex(afterIdx) {
+    const len = state.processedSheets.length;
+    if (len === 0) return -1;
+    for (let offset = 1; offset < len; offset++) {
+      const idx = (afterIdx + offset) % len;
+      if (isSheetFlagged(state.processedSheets[idx])) return idx;
+    }
+    return -1;
+  }
+
+  function countFlaggedExcluding(excludeIdx) {
+    return state.processedSheets.reduce((cnt, s, idx) => {
+      return (idx !== excludeIdx && isSheetFlagged(s)) ? cnt + 1 : cnt;
+    }, 0);
+  }
+
+  function renderEnrolmentCharConfidence(rawText, finalVal, charConfs) {
+    const txt = String(rawText || finalVal || '--');
+    if (!el.rawEnrolmentText) return;
+    if (!Array.isArray(charConfs) || charConfs.length === 0) {
+      el.rawEnrolmentText.textContent = txt;
+      return;
+    }
+    const chars = Array.from(txt);
+    el.rawEnrolmentText.innerHTML = chars.map((ch, i) => {
+      const c = i < charConfs.length ? Number(charConfs[i]) : null;
+      if (c === null || !Number.isFinite(c)) return escapeHtml(ch);
+      const pct = Math.round(c * 100);
+      if (c < 0.75) {
+        return `<span class="digit-conf-char digit-conf-low" title="Char '${escapeHtml(ch)}': ${pct}% conf">${escapeHtml(ch)}</span>`;
+      }
+      if (c < 0.88) {
+        return `<span class="digit-conf-char digit-conf-med" title="Char '${escapeHtml(ch)}': ${pct}% conf">${escapeHtml(ch)}</span>`;
+      }
+      return `<span class="digit-conf-char" title="${pct}%">${escapeHtml(ch)}</span>`;
+    }).join('');
+  }
+
+  function renderInspectorOverlays(sheet) {
+    if (!el.overlayBoxes) return;
+    el.overlayBoxes.innerHTML = '';
+    const boxes = (sheet && sheet.field_boxes) ? sheet.field_boxes : null;
+    if (!boxes || typeof boxes !== 'object') return;
+
+    const qList = Array.isArray(sheet.q_marks) ? sheet.q_marks : [];
+    const flaggedSet = new Set();
+    if (sheet.enrolment && sheet.enrolment.needs_review) flaggedSet.add('enrolment');
+    if (sheet.total_marks && Array.isArray(sheet.total_marks.flags) && sheet.total_marks.flags.includes('needs_review')) {
+      flaggedSet.add('total_marks');
+    }
+    qList.forEach((qm, idx) => {
+      const num = qm.q || (idx + 1);
+      if (Array.isArray(qm.flags) && qm.flags.length > 0) flaggedSet.add(`q${num}`);
+    });
+
+    Object.entries(boxes).forEach(([fieldKey, norm]) => {
+      if (!Array.isArray(norm) || norm.length !== 4) return;
+      const [x1, y1, x2, y2] = norm;
+      const div = document.createElement('div');
+      div.className = 'field-overlay-box';
+      if (flaggedSet.has(fieldKey)) div.classList.add('is-flagged');
+      if (state.activeOverlayField === fieldKey) div.classList.add('is-active');
+      div.dataset.field = fieldKey;
+      div.style.left = `${(x1 * 100).toFixed(2)}%`;
+      div.style.top = `${(y1 * 100).toFixed(2)}%`;
+      div.style.width = `${Math.max(1, (x2 - x1) * 100).toFixed(2)}%`;
+      div.style.height = `${Math.max(1, (y2 - y1) * 100).toFixed(2)}%`;
+      el.overlayBoxes.appendChild(div);
+    });
+  }
+
+  function focusOverlayField(fieldKey, scrollIfZoomed = true) {
+    state.activeOverlayField = fieldKey;
+    if (!el.overlayBoxes) return;
+    let activeBoxEl = null;
+    el.overlayBoxes.querySelectorAll('.field-overlay-box').forEach(box => {
+      const isMatch = box.dataset.field === fieldKey;
+      box.classList.toggle('is-active', isMatch);
+      if (isMatch) activeBoxEl = box;
+    });
+    if (scrollIfZoomed && activeBoxEl && state.inspectorZoom > 1.0 && el.imageWrapper) {
+      const wrap = el.imageWrapper;
+      const targetLeft = activeBoxEl.offsetLeft - (wrap.clientWidth / 2) + (activeBoxEl.offsetWidth / 2);
+      const targetTop = activeBoxEl.offsetTop - (wrap.clientHeight / 2) + (activeBoxEl.offsetHeight / 2);
+      wrap.scrollTo({
+        left: Math.max(0, targetLeft),
+        top: Math.max(0, targetTop),
+        behavior: 'smooth',
+      });
+    }
+  }
+
   function setInspectorZoom(newZoom) {
     const z = Math.min(4.0, Math.max(0.5, Math.round(newZoom * 100) / 100));
     state.inspectorZoom = z;
@@ -2015,6 +2595,22 @@
   if (el.btnZoomIn) el.btnZoomIn.addEventListener('click', () => setInspectorZoom(state.inspectorZoom + 0.25));
   if (el.btnZoomOut) el.btnZoomOut.addEventListener('click', () => setInspectorZoom(state.inspectorZoom - 0.25));
   if (el.btnZoomReset) el.btnZoomReset.addEventListener('click', () => setInspectorZoom(1.0));
+
+  // Highlight region box & scroll when focusing Inspector inputs
+  const overlayFieldInputMap = [
+    [el.editEnrolment, 'enrolment'],
+    [el.editTotalMarks, 'total_marks'],
+    [el.editQ1, 'q1'],
+    [el.editQ2, 'q2'],
+    [el.editQ3, 'q3'],
+    [el.editQ4, 'q4'],
+    [el.editQ5, 'q5'],
+  ];
+  overlayFieldInputMap.forEach(([inp, fieldKey]) => {
+    if (inp) {
+      inp.addEventListener('focus', () => focusOverlayField(fieldKey, true));
+    }
+  });
 
   if (el.imageWrapper) {
     el.imageWrapper.addEventListener('wheel', (e) => {
@@ -2055,19 +2651,25 @@
   function openInspector(index) {
     if (index < 0 || index >= state.processedSheets.length) return;
     state.currentInspectIndex = index;
+    state.activeOverlayField = null;
     const sheet = state.processedSheets[index];
 
     el.inspectorTitle.textContent = `Sheet #${sheet.id} Details`;
     el.inspectorFilename.textContent = sheet.filename;
     setInspectorZoom(1.0);
     el.inspectorImg.src = sheet.thumbUrl || '';
+    renderInspectorOverlays(sheet);
 
     el.editEnrolment.value = sheet.final_enrolment;
     el.editTotalMarks.value = sheet.final_total_marks;
 
-    el.rawEnrolmentText.textContent = sheet.enrolment ? (sheet.enrolment.raw_text || '--') : '--';
-    el.confEnrolment.textContent = sheet.enrolment && sheet.enrolment.confidence !== undefined 
-      ? `${Math.round(sheet.enrolment.confidence * 100)}%` 
+    renderEnrolmentCharConfidence(
+      sheet.enrolment ? sheet.enrolment.raw_text : '',
+      sheet.final_enrolment,
+      sheet.enrolment ? sheet.enrolment.char_confidences : null
+    );
+    el.confEnrolment.textContent = sheet.enrolment && sheet.enrolment.confidence !== undefined
+      ? `${Math.round(sheet.enrolment.confidence * 100)}%`
       : '--%';
     el.rawMarksText.textContent = sheet.total_marks ? (sheet.total_marks.raw_text || '--') : '--';
     el.inspectorFormatBadge.textContent = sheet.format_id ? `Format ${sheet.format_id}` : 'Format Auto';
@@ -2136,6 +2738,64 @@
       if (inp) inp.oninput = updateInspectorSum;
     });
 
+    // Clickable Total Marks suggestion chip from backend math consistency
+    if (el.totalMarksSuggestion) {
+      el.totalMarksSuggestion.innerHTML = '';
+      const tmSug = sheet.total_marks && sheet.total_marks.suggestion;
+      if (tmSug !== undefined && tmSug !== null && String(tmSug) !== '') {
+        el.totalMarksSuggestion.style.display = 'flex';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'suggestion-chip';
+        btn.textContent = `Suggested from Q1–Q5: Use ${tmSug}`;
+        btn.addEventListener('click', () => {
+          if (el.editTotalMarks) {
+            el.editTotalMarks.value = tmSug;
+            el.editTotalMarks.focus();
+            updateInspectorSum();
+          }
+        });
+        el.totalMarksSuggestion.appendChild(btn);
+      } else {
+        el.totalMarksSuggestion.style.display = 'none';
+      }
+    }
+
+    // Clickable Question cell suggestions (when backend recovered candidate from sum)
+    if (el.qMarksSuggestions) {
+      el.qMarksSuggestions.innerHTML = '';
+      const sugChips = [];
+      qList.forEach((qm, qi) => {
+        const qNum = qm.q || qm.q_number || qm.question || (qi + 1);
+        const cands = Array.isArray(qm.suggestions) && qm.suggestions.length > 0
+          ? qm.suggestions
+          : (qm.suggestion !== undefined && qm.suggestion !== null ? [qm.suggestion] : []);
+        cands.slice(0, 2).forEach(cand => {
+          sugChips.push({ qNum, cand });
+        });
+      });
+      if (sugChips.length > 0) {
+        el.qMarksSuggestions.style.display = 'flex';
+        sugChips.forEach(({ qNum, cand }) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'suggestion-chip';
+          btn.textContent = `Q${qNum} Suggested: ${cand}`;
+          btn.addEventListener('click', () => {
+            const targetInput = el[`editQ${qNum}`];
+            if (targetInput) {
+              targetInput.value = cand;
+              targetInput.focus();
+              updateInspectorSum();
+            }
+          });
+          el.qMarksSuggestions.appendChild(btn);
+        });
+      } else {
+        el.qMarksSuggestions.style.display = 'none';
+      }
+    }
+
     // Reasons list (deduplicated)
     el.inspectorReasonsList.innerHTML = '';
     const inspectorReasons = summarizeSheetReasons(sheet.review_reasons, sheet.rescan_recommended, 4);
@@ -2152,6 +2812,13 @@
       el.inspectorReasonsList.innerHTML = '<span class="text-muted" style="font-size: 0.85rem;">All fields clean and verified.</span>';
     }
 
+    const remainingFlagged = countFlaggedExcluding(index);
+    if (el.btnSaveNextFlagged) {
+      el.btnSaveNextFlagged.textContent = remainingFlagged > 0
+        ? `Save & Next Flagged (${remainingFlagged})`
+        : 'Save & Finish';
+    }
+
     el.sheetNavIndex.textContent = `${index + 1} of ${state.processedSheets.length}`;
     el.btnPrevSheet.disabled = index === 0;
     el.btnNextSheet.disabled = index === state.processedSheets.length - 1;
@@ -2159,27 +2826,41 @@
     el.inspectorModal.style.display = 'flex';
   }
 
-  el.btnSaveInspector.addEventListener('click', () => {
+  function commitInspectorChanges() {
     const sheet = state.processedSheets[state.currentInspectIndex];
-    if (sheet) {
-      sheet.final_enrolment = el.editEnrolment.value.trim().toUpperCase();
-      sheet.final_total_marks = el.editTotalMarks.value.trim();
-      if (el.editQ1) sheet.q1 = el.editQ1.value.trim();
-      if (el.editQ2) sheet.q2 = el.editQ2.value.trim();
-      if (el.editQ3) sheet.q3 = el.editQ3.value.trim();
-      if (el.editQ4) sheet.q4 = el.editQ4.value.trim();
-      if (el.editQ5) sheet.q5 = el.editQ5.value.trim();
-      sheet.is_confirmed = true;
-      sheet.needs_review = false;
-      sheet.rescan_recommended = false;
+    if (!sheet) return;
+    sheet.final_enrolment = el.editEnrolment.value.trim().toUpperCase();
+    sheet.final_total_marks = el.editTotalMarks.value.trim();
+    if (el.editQ1) sheet.q1 = el.editQ1.value.trim();
+    if (el.editQ2) sheet.q2 = el.editQ2.value.trim();
+    if (el.editQ3) sheet.q3 = el.editQ3.value.trim();
+    if (el.editQ4) sheet.q4 = el.editQ4.value.trim();
+    if (el.editQ5) sheet.q5 = el.editQ5.value.trim();
+    sheet.is_confirmed = true;
+    sheet.needs_review = false;
+    sheet.rescan_recommended = false;
 
-      evaluateBatchLevelQuality();
-      renderReviewDashboard();
-      saveCurrentBatchToHistory();
-      showToast(`Sheet #${sheet.id} confirmed and saved.`);
-    }
+    evaluateBatchLevelQuality();
+    renderReviewDashboard();
+    saveCurrentBatchToHistory();
+    showToast(`Sheet #${sheet.id} confirmed and saved.`);
+  }
 
-    // Move to next sheet if available, else close
+  if (el.btnSaveNextFlagged) {
+    el.btnSaveNextFlagged.addEventListener('click', () => {
+      const curIdx = state.currentInspectIndex;
+      commitInspectorChanges();
+      const nextFlagged = findNextFlaggedIndex(curIdx);
+      if (nextFlagged !== -1 && nextFlagged !== curIdx) {
+        openInspector(nextFlagged);
+      } else {
+        el.inspectorModal.style.display = 'none';
+      }
+    });
+  }
+
+  el.btnSaveInspector.addEventListener('click', () => {
+    commitInspectorChanges();
     if (state.currentInspectIndex < state.processedSheets.length - 1) {
       openInspector(state.currentInspectIndex + 1);
     } else {
@@ -2280,56 +2961,6 @@
     pendingExportAction = null;
   });
 
-  function buildResultsCSV(sheets, declaredSubjectCode) {
-    // Exact headers required: filename, subject_code, enrolment_no, marks, q1, q2, q3, q4, q5
-    const headers = [
-      'filename',
-      'subject_code',
-      'enrolment_no',
-      'marks',
-      'q1',
-      'q2',
-      'q3',
-      'q4',
-      'q5'
-    ];
-
-    const escapeCsv = (val) => {
-      if (val === null || val === undefined) return '';
-      const str = String(val);
-      if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-        return `"${str.replace(/"/g, '""')}"`;
-      }
-      return str;
-    };
-
-    const rows = (sheets || []).map(s => {
-      const filename = s.filename || '';
-      const subjectCode = declaredSubjectCode || (s.subject_code ? (s.subject_code.matched_code || s.subject_code.value || '') : '');
-      const enrolmentNo = s.final_enrolment || '';
-      const marks = s.final_total_marks !== undefined && s.final_total_marks !== null ? s.final_total_marks : '';
-      const q1 = (s.q1 !== undefined && s.q1 !== null) ? s.q1 : '';
-      const q2 = (s.q2 !== undefined && s.q2 !== null) ? s.q2 : '';
-      const q3 = (s.q3 !== undefined && s.q3 !== null) ? s.q3 : '';
-      const q4 = (s.q4 !== undefined && s.q4 !== null) ? s.q4 : '';
-      const q5 = (s.q5 !== undefined && s.q5 !== null) ? s.q5 : '';
-
-      return [
-        escapeCsv(filename),
-        escapeCsv(subjectCode),
-        escapeCsv(enrolmentNo),
-        escapeCsv(marks),
-        escapeCsv(q1),
-        escapeCsv(q2),
-        escapeCsv(q3),
-        escapeCsv(q4),
-        escapeCsv(q5)
-      ].join(',');
-    });
-
-    return [headers.join(','), ...rows].join('\r\n');
-  }
-
   function performExportCsv() {
     if (state.processedSheets.length === 0) {
       showToast('No records to export.');
@@ -2364,12 +2995,15 @@
     if (el.inputCoMaxMarks) state.coConfig.maxMarks = parseFloat(el.inputCoMaxMarks.value) || 14;
     if (el.inputCoL3Pct) state.coConfig.l3Pct = parseFloat(el.inputCoL3Pct.value) || 65;
     if (el.inputCoL2Pct) state.coConfig.l2Pct = parseFloat(el.inputCoL2Pct.value) || 50;
+    state.coConfig = normalizeCoConfig(state.coConfig);
+    persistCoConfig(state.coConfig);
 
     const xlsxBytes = buildCOWorkbookXlsx(
       state.processedSheets,
       state.subjectCodeDeclared,
       state.rosterDetails,
-      state.coConfig
+      state.coConfig,
+      state.examName
     );
     const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
     const dateStr = new Date().toISOString().slice(0, 10);
@@ -2396,12 +3030,17 @@
   // "New Batch" Nav button handler
   el.btnNewBatchNav.addEventListener('click', () => {
     if (confirm('Return to home screen? Saved batch remains in Recent Batches.')) {
+      revokeStagedObjectUrls();
       state.stagedFiles = [];
       state.processedSheets = [];
       state.currentBatchId = null;
       state.subjectCodeDeclared = '';
       state.rosterList = [];
       state.rosterDetails = {};
+      state.coConfig = loadSavedCoConfig();
+      if (el.inputCoMaxMarks) el.inputCoMaxMarks.value = state.coConfig.maxMarks;
+      if (el.inputCoL3Pct) el.inputCoL3Pct.value = state.coConfig.l3Pct;
+      if (el.inputCoL2Pct) el.inputCoL2Pct.value = state.coConfig.l2Pct;
       el.inputSubjectCode.value = '';
       if (el.inputRosterFile) el.inputRosterFile.value = '';
       if (el.rosterStatusLabel) el.rosterStatusLabel.textContent = 'Click to select roster CSV (roll, or roll,name,email)';
@@ -2409,6 +3048,55 @@
       renderStagedFiles();
       updateStartButtonState();
       switchView('NEW_BATCH');
+    }
+  });
+
+  // Inspector Keyboard Shortcuts (Ctrl+Enter, Esc, Alt+Arrows, +/-/0 Zoom)
+  window.addEventListener('keydown', (e) => {
+    const inspectorOpen = el.inspectorModal && el.inspectorModal.style.display !== 'none';
+    if (!inspectorOpen) {
+      if (e.key === 'Escape' && el.exportConfirmModal && el.exportConfirmModal.style.display !== 'none') {
+        el.exportConfirmModal.style.display = 'none';
+        pendingExportAction = null;
+      }
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      el.inspectorModal.style.display = 'none';
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if (el.btnSaveNextFlagged) el.btnSaveNextFlagged.click();
+      else if (el.btnSaveInspector) el.btnSaveInspector.click();
+      return;
+    }
+    if (e.altKey && e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (el.btnPrevSheet && !el.btnPrevSheet.disabled) el.btnPrevSheet.click();
+      return;
+    }
+    if (e.altKey && e.key === 'ArrowRight') {
+      e.preventDefault();
+      if (el.btnNextSheet && !el.btnNextSheet.disabled) el.btnNextSheet.click();
+      return;
+    }
+
+    const activeTag = document.activeElement ? document.activeElement.tagName : '';
+    const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+    if (!isTyping) {
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        setInspectorZoom(state.inspectorZoom + 0.25);
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        setInspectorZoom(state.inspectorZoom - 0.25);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setInspectorZoom(1.0);
+      }
     }
   });
 
@@ -2421,5 +3109,6 @@
     window.buildResultsCSV = buildResultsCSV;
     window.buildCOWorkbookXlsx = buildCOWorkbookXlsx;
     window.computeCoAttainment = computeCoAttainment;
+    window.normalizeCoConfig = normalizeCoConfig;
   }
 })();

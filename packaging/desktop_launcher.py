@@ -159,8 +159,50 @@ def _wait_and_log_ready(ui_url: str, health_url: str, timeout_sec: float = 120.0
         time.sleep(0.5)
 
 
+def _get_desktop_log_path() -> Path:
+    local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    log_dir = Path(local_app_data) / "ExamScan" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return log_dir / "desktop_server.log"
+
+
+def _configure_headless_stdio(log_path: Path) -> None:
+    """Ensures sys.stdout/sys.stderr are valid writable streams when console=False."""
+    try:
+        if log_path.exists() and log_path.stat().st_size > 5 * 1024 * 1024:
+            log_path.write_text("", encoding="utf-8")
+    except Exception:
+        pass
+    if sys.stdout is None or sys.stderr is None:
+        log_fp = open(log_path, "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = log_fp
+        if sys.stderr is None:
+            sys.stderr = log_fp
+
+
+def _load_tray_cls():
+    try:
+        from packaging.win_tray import WindowsTrayApp
+        return WindowsTrayApp
+    except Exception:
+        import importlib.util
+        tray_file = Path(__file__).resolve().parent / "win_tray.py"
+        if not tray_file.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("examscan_win_tray", tray_file)
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return getattr(mod, "WindowsTrayApp", None)
+    return None
+
+
 def main() -> None:
     multiprocessing.freeze_support()
+
+    log_path = _get_desktop_log_path()
+    _configure_headless_stdio(log_path)
 
     print("[1/4] Starting ExamScan OCR Desktop...", flush=True)
 
@@ -202,7 +244,61 @@ def main() -> None:
     import uvicorn
     from app.main import app
 
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level="info",
+            use_colors=bool(sys.stderr and getattr(sys.stderr, "isatty", lambda: False)()),
+        )
+    )
+
+    tray_app = None
+    if os.environ.get("EXAMSCAN_NO_TRAY", "").lower() not in {"1", "true", "yes"}:
+        tray_cls = _load_tray_cls()
+        if tray_cls is not None:
+            bundle_root = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent)))
+            icon_path = bundle_root / "packaging" / "examscan.ico"
+            if not icon_path.is_file():
+                icon_path = Path(__file__).resolve().parent / "examscan.ico"
+
+            def _query_status() -> str:
+                try:
+                    with urllib.request.urlopen(health_url, timeout=1.5) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        ver = data.get("version", "?")
+                        return f"ExamScan OCR v{ver} is RUNNING on {ui_url}"
+                except Exception:
+                    return f"ExamScan OCR is starting or busy on {ui_url}..."
+
+            def _request_stop() -> None:
+                try:
+                    req = urllib.request.Request(
+                        f"http://{host}:{port}/v2/jobs/drain-shutdown",
+                        method="POST",
+                        headers={"X-API-Key": os.environ.get("ADMIN_API_KEY", "ep_admin_master_secret_key_deploy2")},
+                    )
+                    urllib.request.urlopen(req, timeout=2.0).close()
+                except Exception:
+                    pass
+                server.should_exit = True
+
+            tray_app = tray_cls(
+                ui_url=ui_url,
+                port=port,
+                icon_path=icon_path,
+                log_path=log_path,
+                status_fn=_query_status,
+                on_stop=_request_stop,
+            )
+            tray_app.start()
+
+    try:
+        server.run()
+    finally:
+        if tray_app is not None:
+            tray_app.stop()
 
 
 if __name__ == "__main__":

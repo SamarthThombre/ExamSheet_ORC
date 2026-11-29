@@ -158,7 +158,17 @@ Cancels processing (if active) and purges job records and artifacts from storage
 
 Persists processed UI batch snapshots in SQLite (`jobs.db`) for reloading in the Home screen **Recent Batches** sidebar. Requires `X-API-Key` and enforces key ownership (`403` for other non-admin keys).
 
-- `GET /v2/history`: Lists recent saved batches (`{"batches": [...]}`).
+- `GET /v2/history`: Lists recent saved batches (`{"batches": [...]}`), with optional `?q=` substring filter on exam name, subject code, or batch ID.
 - `POST /v2/history`: Saves or updates a processed batch snapshot (`batch_id`, `exam_name`, `subject_code`, `roster_list`, `roster_details`, `co_config`, `sheets`).
+- `POST /v2/history/prune-previews`: Strips stored base64 sheet preview images from batches older than `older_than_days` (preserving all marks, rosters, and CO settings) and reclaims SQLite space.
 - `GET /v2/history/{batch_id}`: Returns the saved batch snapshot payload (`404` if missing).
+- `PATCH /v2/history/{batch_id}`: Renames a saved batch (`exam_name`) in history (`404` if missing).
 - `DELETE /v2/history/{batch_id}`: Deletes a saved batch from history (`404` if missing).
+
+---
+
+## 5. Multi-Page PDF Conversion (`/v2/convert-pdf`)
+
+Requires `X-API-Key`. Splits an uploaded multi-page `.pdf` bundle offline using `pypdfium2` (up to 100 pages / 50 MB) and returns per-page JPEG images for staging or processing:
+
+- `POST /v2/convert-pdf`: Accepts multipart `file` (`.pdf`), optional `scale` (`2.0` default), and returns `{"success": true, "total_pages": N, "pages": [...]}`.

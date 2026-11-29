@@ -52,7 +52,13 @@
         <aside class="card recent-sidebar" id="recentBatchesSidebar">
           <div class="recent-sidebar-header">
             <h3 class="recent-sidebar-title">Recent Batches</h3>
-            <button type="button" id="btnRefreshHistory" class="btn-icon-sm" title="Refresh history">&#8635;</button>
+            <div class="recent-header-actions">
+              <button type="button" id="btnPruneHistory" class="btn-icon-sm btn-prune-history" title="Strip old preview images (>30 days) to free space">Clean</button>
+              <button type="button" id="btnRefreshHistory" class="btn-icon-sm" title="Refresh history">&#8635;</button>
+            </div>
+          </div>
+          <div class="recent-search-wrap">
+            <input type="text" id="inputHistorySearch" placeholder="Search batches or subject..." class="form-input recent-search-input" />
           </div>
           <div id="recentBatchesList" class="recent-batches-list">
             <div class="recent-empty text-muted">No saved batches yet.</div>
@@ -82,7 +88,10 @@
               </div>
 
               <div class="form-group">
-                <label>Class Roster (Optional CSV)</label>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                  <label style="margin-bottom:0;">Class Roster (Optional CSV)</label>
+                  <button type="button" id="btnDownloadSampleRoster" class="link-btn" style="font-size:0.76rem;">Sample CSV</button>
+                </div>
                 <div class="file-upload-box" id="rosterDropArea">
                   <input type="file" id="inputRosterFile" accept=".csv,.txt" class="file-input-hidden" />
                   <div class="upload-content">
@@ -99,9 +108,9 @@
 
             <!-- Sheet Upload Card -->
             <div class="card">
-              <h3 class="card-title">2. Select Cover Sheet Images</h3>
+              <h3 class="card-title">2. Select Cover Sheet Images or PDF</h3>
               <div class="drop-zone" id="sheetsDropZone">
-                <input type="file" id="inputSheetFiles" accept="image/png,image/jpeg,image/webp" multiple class="file-input-hidden" />
+                <input type="file" id="inputSheetFiles" accept="image/png,image/jpeg,image/webp,.pdf,application/pdf" multiple class="file-input-hidden" />
                 <div class="drop-zone-icon">
                   <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
@@ -111,8 +120,8 @@
                 </div>
                 <p class="drop-zone-title">Drag & drop cover sheets here</p>
                 <p class="drop-zone-subtitle">or <button type="button" class="link-btn" id="btnBrowseSheets">browse files from computer</button></p>
-                <p class="drop-zone-note" style="color: #2563eb; font-weight: 600; margin-top: 8px;">Upload a full-sheet colour image.</p>
-                <p class="drop-zone-hint">Supports PNG, JPG, JPEG, WEBP (format A & B)</p>
+                <p class="drop-zone-note" style="color: #2563eb; font-weight: 600; margin-top: 8px;">Upload a full-sheet colour image or multi-page scanned PDF.</p>
+                <p class="drop-zone-hint">Supports PNG, JPG, JPEG, WEBP, and multi-page PDF bundles (format A &amp; B)</p>
               </div>
 
               <div id="stagedFilesContainer" class="staged-files-list" style="display: none;">
@@ -150,6 +159,7 @@
           <div>
             <span class="progress-title font-semibold" id="procProgressTitle">Reading sheets...</span>
             <span class="text-muted" id="procProgressFraction">0 / 0 completed</span>
+            <span class="text-muted font-mono progress-eta" id="procProgressEta"></span>
           </div>
           <span class="progress-percentage font-mono" id="procProgressPct">0%</span>
         </div>
@@ -285,11 +295,15 @@
           </div>
         </div>
         <div id="coTableWrap" class="co-table-wrap" style="display: none;">
+          <div class="co-question-map-bar no-print" id="coQuestionMapBar">
+            <!-- Populated dynamically: per-question CO target & Max Marks (T1..T5) -->
+          </div>
           <table class="co-table">
             <thead>
               <tr>
                 <th>CO</th>
                 <th>Question</th>
+                <th>Max (T)</th>
                 <th>Attempted</th>
                 <th>Avg Marks</th>
                 <th>Avg %</th>
@@ -311,16 +325,16 @@
         <table class="review-table">
           <thead>
             <tr>
-              <th style="width: 45px;">#</th>
+              <th style="width: 45px;" class="sortable-th" data-sort="id"># <span class="sort-indicator"></span></th>
               <th style="width: 70px;" class="no-print">Thumb</th>
-              <th style="min-width: 140px;">Roll / Enrolment</th>
+              <th style="min-width: 170px;" class="sortable-th" data-sort="roll">Roll / Enrolment <span class="sort-indicator"></span></th>
               <th style="width: 65px; text-align: center;">Q1</th>
               <th style="width: 65px; text-align: center;">Q2</th>
               <th style="width: 65px; text-align: center;">Q3</th>
               <th style="width: 65px; text-align: center;">Q4</th>
               <th style="width: 65px; text-align: center;">Q5</th>
-              <th style="min-width: 95px;">Total Marks</th>
-              <th class="no-print" style="width: 100px;">Status</th>
+              <th style="min-width: 110px;" class="sortable-th" data-sort="marks">Total Marks <span class="sort-indicator"></span></th>
+              <th class="no-print sortable-th" style="width: 105px;" data-sort="status">Status <span class="sort-indicator"></span></th>
               <th>Teacher Notes / Reason</th>
               <th style="width: 110px;" class="no-print">Action</th>
             </tr>
@@ -360,8 +374,10 @@
             </div>
           </div>
           <div class="image-wrapper" id="imageWrapper">
-            <img id="inspectorImg" src="" alt="Exam sheet crop" draggable="false" />
-            <div id="overlayBoxes" class="overlay-layer"></div>
+            <div class="image-stage" id="imageStage">
+              <img id="inspectorImg" src="" alt="Exam sheet crop" draggable="false" />
+              <div id="overlayBoxes" class="overlay-layer"></div>
+            </div>
           </div>
           <div class="image-viewer-hint">
             <span>Scroll wheel or use + / &minus; to zoom &bull; Drag to pan when zoomed</span>
@@ -393,6 +409,7 @@
               <div class="input-with-raw">
                 <input type="number" id="editTotalMarks" class="form-input mono" min="0" max="100" step="0.5" />
                 <div class="raw-value-hint">Raw OCR: <span id="rawMarksText" class="font-mono">--</span></div>
+                <div id="totalMarksSuggestion" class="suggestion-row" style="display: none;"></div>
               </div>
             </div>
 
@@ -425,6 +442,7 @@
                   <span id="rawQ5Text" class="qmark-box-hint">--</span>
                 </div>
               </div>
+              <div id="qMarksSuggestions" class="suggestion-row" style="display: none;"></div>
               <div id="inspectorSumBox" class="sum-agreement-box sum-unavailable mt-2">
                 <span>Sum Q1..Q5: <strong id="inspectorQSum" class="font-mono">--</strong></span>
                 <span id="inspectorSumStatus" class="sum-status-label font-mono">--</span>
@@ -439,14 +457,16 @@
 
           <div class="inspector-actions">
             <div class="inspector-action-row">
-              <button id="btnSaveInspector" class="btn btn-primary" style="flex: 1;">Save & Confirm Sheet</button>
-              <button id="btnDeleteSheetInspector" type="button" class="btn btn-danger-outline" title="Remove this sheet from the batch">Delete Sheet</button>
+              <button id="btnSaveNextFlagged" class="btn btn-primary" style="flex: 1;" title="Shortcut: Ctrl+Enter">Save &amp; Next Flagged</button>
+              <button id="btnSaveInspector" class="btn btn-secondary" title="Save and step to next sheet">Save &amp; Next</button>
+              <button id="btnDeleteSheetInspector" type="button" class="btn btn-danger-outline" title="Remove this sheet from the batch">Delete</button>
             </div>
             <div class="nav-prev-next mt-2">
-              <button id="btnPrevSheet" class="btn btn-secondary btn-sm">&larr; Previous</button>
+              <button id="btnPrevSheet" class="btn btn-secondary btn-sm">&larr; Previous (Alt+&larr;)</button>
               <span id="sheetNavIndex" class="font-mono text-muted text-sm">1 of 10</span>
-              <button id="btnNextSheet" class="btn btn-secondary btn-sm">Next &rarr;</button>
+              <button id="btnNextSheet" class="btn btn-secondary btn-sm">Next (Alt+&rarr;) &rarr;</button>
             </div>
+            <div class="shortcut-hint-line">Shortcuts: Ctrl+Enter Save &amp; Next Flagged &bull; Alt+&larr;/&rarr; Prev/Next &bull; +/-/0 Zoom &bull; Esc Close</div>
           </div>
         </div>
       </div>
