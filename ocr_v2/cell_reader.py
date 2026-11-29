@@ -113,10 +113,20 @@ def is_digit_like_qcell(s: str) -> bool:
     """Returns True only if token is digit-like (bounded length, no multi-letter words, >= 50% digit-like characters)."""
     if not s or len(s) > 10:
         return False
-    if re.search(r"[A-Za-z]{2,}", s):
+    lookalike_map = str.maketrans({
+        "O": "0", "o": "0",
+        "S": "5", "s": "5",
+        "I": "1", "l": "1", "|": "1", "L": "1",
+        "g": "9",
+    })
+    s_mapped = s.translate(lookalike_map)
+    if re.search(r"[A-Za-z]{2,}", s_mapped):
         return False
-    allowed = set("0123456789OoYySs+.:/#- \u00b7")
-    non_ws = [c for c in s if not c.isspace()]
+    # Reject original multi-letter words that leave unmapped letters (e.g. 'on' -> '0n')
+    if re.search(r"[A-Za-z]{2,}", s) and re.search(r"[A-Za-z]", s_mapped):
+        return False
+    allowed = set("0123456789Yy+.:/#- \u00b7")
+    non_ws = [c for c in s_mapped if not c.isspace()]
     if not non_ws:
         return False
     valid_count = sum(1 for c in non_ws if c in allowed)
@@ -473,7 +483,8 @@ def parse_question_cell_m7(
         "O": "0", "o": "0",
         "Y": "4", "y": "4",
         "S": "5", "s": "5",
-        "I": "1", "l": "1", "|": "1",
+        "I": "1", "l": "1", "|": "1", "L": "1",
+        "g": "9",
         ":": ".", "\u00b7": ".",
     })
     cleaned = s.translate(trans).strip()
@@ -482,26 +493,59 @@ def parse_question_cell_m7(
     cleaned = cleaned.lstrip("T").lstrip("_").strip()
 
     cleaned = re.sub(r"(\.5)[-\.]+$", r"\1", cleaned)
+    cleaned = re.sub(r"(\d+)\.8[-.]*$", r"\1.5", cleaned)
     cleaned = cleaned.replace("-", ".").replace(" ", "")
     cleaned = re.sub(r"\.+", ".", cleaned)
 
     if "+" in cleaned:
-        try:
-            parts = [p.strip() for p in cleaned.split("+") if p.strip()]
-            if len(parts) >= 2:
-                val_sum = float(sum(float(p) for p in parts))
-                if val_sum > max_marks or val_sum < 0.0:
-                    flags.append("OUT_OF_RANGE")
-                return val_sum, conf, flags, val_sum
-        except Exception:
-            flags.append("INCOMPLETE_EXPRESSION")
+        if cleaned.endswith("+"):
+            base_s = cleaned[:-1].strip()
+            try:
+                base_val = float(base_s)
+                if visual_fraction_detected and 0.0 <= (base_val + 0.5) <= max_marks:
+                    flags.append("SUGGESTED_FRACTION")
+                    return base_val + 0.5, conf, flags, base_val + 0.5
+                if base_s.endswith(".5") and 0.0 <= (base_val + 0.5) <= max_marks:
+                    flags.append("SUGGESTED_FRACTION")
+                    return base_val + 0.5, conf, flags, base_val + 0.5
+                flags.append("INCOMPLETE_EXPRESSION")
+            except ValueError:
+                flags.append("INCOMPLETE_EXPRESSION")
+        else:
+            try:
+                parts = [p.strip() for p in cleaned.split("+") if p.strip()]
+                if len(parts) >= 2:
+                    norm_parts = []
+                    for idx_p, p in enumerate(parts):
+                        if idx_p > 0 and p == "0.":
+                            norm_parts.append(0.5)
+                            if "SUGGESTED_FRACTION" not in flags:
+                                flags.append("SUGGESTED_FRACTION")
+                        elif idx_p > 0 and p in ("0", "00"):
+                            norm_parts.append(0.0)
+                            if "INCOMPLETE_EXPRESSION" not in flags:
+                                flags.append("INCOMPLETE_EXPRESSION")
+                        else:
+                            norm_parts.append(float(p))
+                    val_sum = float(sum(norm_parts))
+                    if val_sum > max_marks or val_sum < 0.0:
+                        flags.append("OUT_OF_RANGE")
+                    return val_sum, conf, flags, val_sum
+            except Exception:
+                flags.append("INCOMPLETE_EXPRESSION")
 
     if cleaned.endswith(".57"):
         cleaned = cleaned[:-1]
     elif cleaned.endswith("7") and len(cleaned) == 3 and cleaned.startswith("0"):
         cleaned = cleaned[:-1]
     if cleaned.endswith("."):
-        cleaned = cleaned + "5"
+        try:
+            if float(cleaned[:-1]) < max_marks:
+                cleaned = cleaned + "5"
+            else:
+                cleaned = cleaned[:-1]
+        except ValueError:
+            cleaned = cleaned + "5"
     if len(cleaned) == 3 and cleaned[1] == "0" and cleaned[0].isdigit() and cleaned[2] == "5":
         cleaned = f"{cleaned[0]}.5"
 
@@ -651,7 +695,7 @@ def apply_crop_remedy(crop: np.ndarray, pad_pct: float = 0.0, remove_border: boo
 
         v_kern = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(15, int(0.45 * h))))
         v_lines = cv2.morphologyEx(th, cv2.MORPH_OPEN, v_kern)
-        for x in range(int(0.10 * w)):
+        for x in range(int(0.04 * w)):
             if np.sum(v_lines[:, x] > 0) > 0.40 * h:
                 out[:, max(0, x - 1):min(w, x + 2)] = paper_col
         for x in range(int(0.90 * w), w):

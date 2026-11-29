@@ -31,12 +31,12 @@ from app.routers_v2 import get_pipeline, process_sheet_bytes
 def preprocess_image_frontend_spec(img_bgr: np.ndarray) -> bytes:
     """
     Simulates frontend prepareImageForUpload:
-    - Downscales to max 2000px long edge
-    - Encodes to JPEG at quality 90
+    - Downscales to max 2400px long edge (keeping portrait A4 >= 1200px width)
+    - Encodes to JPEG at quality 92
     - EXIF orientation preserved
     """
     h, w = img_bgr.shape[:2]
-    max_edge = 2000
+    max_edge = 2400
     if max(h, w) > max_edge:
         if w > h:
             scale = max_edge / w
@@ -48,7 +48,7 @@ def preprocess_image_frontend_spec(img_bgr: np.ndarray) -> bytes:
             new_w = int(round(w * scale))
         img_bgr = cv2.resize(img_bgr, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
-    encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), 90]
+    encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), 92]
     _, enc = cv2.imencode(".jpg", img_bgr, encode_param)
     return enc.tobytes()
 

@@ -369,10 +369,11 @@ async def predict_exam_page(
 
 
 from app.routers_v2 import router as router_v2
-from app.jobs import router as router_jobs
+from app.jobs import router as router_jobs, history_router as router_history
 from app.routers_admin import router as router_admin
 app.include_router(router_v2)
 app.include_router(router_jobs)
+app.include_router(router_history)
 app.include_router(router_admin)
 
 if settings.ENABLE_UI:

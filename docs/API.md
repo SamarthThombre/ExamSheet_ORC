@@ -151,3 +151,14 @@ Cancels processing (if active) and purges job records and artifacts from storage
   "deleted": true
 }
 ```
+
+---
+
+## 4. Batch History API (`/v2/history`)
+
+Persists processed UI batch snapshots in SQLite (`jobs.db`) for reloading in the Home screen **Recent Batches** sidebar. Requires `X-API-Key` and enforces key ownership (`403` for other non-admin keys).
+
+- `GET /v2/history`: Lists recent saved batches (`{"batches": [...]}`).
+- `POST /v2/history`: Saves or updates a processed batch snapshot (`batch_id`, `exam_name`, `subject_code`, `roster_list`, `roster_details`, `co_config`, `sheets`).
+- `GET /v2/history/{batch_id}`: Returns the saved batch snapshot payload (`404` if missing).
+- `DELETE /v2/history/{batch_id}`: Deletes a saved batch from history (`404` if missing).

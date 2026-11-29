@@ -27,22 +27,15 @@
 
     <div class="nav-controls">
       <!-- Server Health Status Pill -->
-      <button id="serverStatusBtn" class="status-pill status-checking" title="Click to configure backend API endpoint">
+      <div id="serverStatusBtn" class="status-pill status-checking" title="Local ExamScan OCR Server">
         <span class="status-dot"></span>
         <span id="serverStatusText">Checking API...</span>
         <span id="serverPingMs" class="ping-badge">-- ms</span>
-      </button>
+      </div>
 
       <button id="btnNewBatchNav" class="btn btn-secondary" style="display: none;">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
         New Batch
-      </button>
-
-      <button id="btnSettings" class="btn-icon" title="API Settings">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
       </button>
     </div>
   </header>
@@ -54,75 +47,91 @@
     <!-- VIEW 1: NEW BATCH / SETUP                  -->
     <!-- ========================================== -->
     <section id="viewNewBatch" class="view-panel active no-print">
-      <div class="panel-header">
-        <h2>Start New Grading Batch</h2>
-        <p class="text-muted">Enter exam information, upload student answer cover sheets, and let OCR read roll numbers and total marks.</p>
-      </div>
+      <div class="home-layout">
+        <!-- Recent Batches History Sidebar -->
+        <aside class="card recent-sidebar" id="recentBatchesSidebar">
+          <div class="recent-sidebar-header">
+            <h3 class="recent-sidebar-title">Recent Batches</h3>
+            <button type="button" id="btnRefreshHistory" class="btn-icon-sm" title="Refresh history">&#8635;</button>
+          </div>
+          <div id="recentBatchesList" class="recent-batches-list">
+            <div class="recent-empty text-muted">No saved batches yet.</div>
+          </div>
+        </aside>
 
-      <div class="form-grid">
-        <!-- Exam Details Card -->
-        <div class="card">
-          <h3 class="card-title">1. Exam Information</h3>
-          <div class="form-group">
-            <label for="inputExamName">Exam Name / Title</label>
-            <input type="text" id="inputExamName" placeholder="e.g. Mid-Term Examination 2026" value="Mid-Term Exam 2026" class="form-input" />
+        <!-- Main New Batch Setup -->
+        <div class="home-main">
+          <div class="panel-header">
+            <h2>Start New Grading Batch</h2>
+            <p class="text-muted">Enter exam information, upload student answer cover sheets, and let OCR read roll numbers and total marks.</p>
           </div>
 
-          <div class="form-group">
-            <label for="inputSubjectCode">Subject Code <span class="required">*</span></label>
-            <input type="text" id="inputSubjectCode" placeholder="e.g. CS101, EC204, or CT10718" class="form-input mono uppercase" required />
-            <span class="field-hint">Declared once per batch to detect subject misfiling.</span>
-          </div>
+          <div class="form-grid">
+            <!-- Exam Details Card -->
+            <div class="card">
+              <h3 class="card-title">1. Exam Information</h3>
+              <div class="form-group">
+                <label for="inputExamName">Exam Name / Title</label>
+                <input type="text" id="inputExamName" placeholder="e.g. Mid-Term Examination 2026" value="Mid-Term Exam 2026" class="form-input" />
+              </div>
 
-          <div class="form-group">
-            <label>Class Roster (Optional CSV)</label>
-            <div class="file-upload-box" id="rosterDropArea">
-              <input type="file" id="inputRosterFile" accept=".csv,.txt" class="file-input-hidden" />
-              <div class="upload-content">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
-                <div id="rosterStatusLabel">Click to select roster CSV (one roll number per row)</div>
+              <div class="form-group">
+                <label for="inputSubjectCode">Subject Code <span class="required">*</span></label>
+                <input type="text" id="inputSubjectCode" placeholder="e.g. CS101, EC204, or CT10718" class="form-input mono uppercase" required />
+                <span class="field-hint">Declared once per batch to detect subject misfiling.</span>
+              </div>
+
+              <div class="form-group">
+                <label>Class Roster (Optional CSV)</label>
+                <div class="file-upload-box" id="rosterDropArea">
+                  <input type="file" id="inputRosterFile" accept=".csv,.txt" class="file-input-hidden" />
+                  <div class="upload-content">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
+                    <div id="rosterStatusLabel">Click to select roster CSV (roll, or roll,name,email)</div>
+                  </div>
+                </div>
+                <div id="rosterSummary" class="roster-badge-group" style="display:none;">
+                  <span class="chip chip-info" id="rosterCountChip">0 students loaded</span>
+                  <button type="button" class="btn-text-danger" id="btnClearRoster">Remove</button>
+                </div>
               </div>
             </div>
-            <div id="rosterSummary" class="roster-badge-group" style="display:none;">
-              <span class="chip chip-info" id="rosterCountChip">0 students loaded</span>
-              <button type="button" class="btn-text-danger" id="btnClearRoster">Remove</button>
+
+            <!-- Sheet Upload Card -->
+            <div class="card">
+              <h3 class="card-title">2. Select Cover Sheet Images</h3>
+              <div class="drop-zone" id="sheetsDropZone">
+                <input type="file" id="inputSheetFiles" accept="image/png,image/jpeg,image/webp" multiple class="file-input-hidden" />
+                <div class="drop-zone-icon">
+                  <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                    <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                    <polyline points="21 15 16 10 5 21"></polyline>
+                  </svg>
+                </div>
+                <p class="drop-zone-title">Drag & drop cover sheets here</p>
+                <p class="drop-zone-subtitle">or <button type="button" class="link-btn" id="btnBrowseSheets">browse files from computer</button></p>
+                <p class="drop-zone-note" style="color: #2563eb; font-weight: 600; margin-top: 8px;">Upload a full-sheet colour image.</p>
+                <p class="drop-zone-hint">Supports PNG, JPG, JPEG, WEBP (format A & B)</p>
+              </div>
+
+              <div id="stagedFilesContainer" class="staged-files-list" style="display: none;">
+                <div class="staged-header">
+                  <span id="stagedCountLabel" class="font-medium">0 sheets selected</span>
+                  <button type="button" class="btn-text-danger" id="btnClearStaged">Clear All</button>
+                </div>
+                <div class="staged-thumbs-grid" id="stagedThumbs"></div>
+              </div>
             </div>
+          </div>
+
+          <div class="action-bar">
+            <button id="btnStartProcessing" class="btn btn-primary btn-lg" disabled>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+              Start Processing Batch (<span id="btnSheetCount">0</span> Sheets)
+            </button>
           </div>
         </div>
-
-        <!-- Sheet Upload Card -->
-        <div class="card">
-          <h3 class="card-title">2. Select Cover Sheet Images</h3>
-          <div class="drop-zone" id="sheetsDropZone">
-            <input type="file" id="inputSheetFiles" accept="image/png,image/jpeg,image/webp" multiple class="file-input-hidden" />
-            <div class="drop-zone-icon">
-              <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                <circle cx="8.5" cy="8.5" r="1.5"></circle>
-                <polyline points="21 15 16 10 5 21"></polyline>
-              </svg>
-            </div>
-            <p class="drop-zone-title">Drag & drop cover sheets here</p>
-            <p class="drop-zone-subtitle">or <button type="button" class="link-btn" id="btnBrowseSheets">browse files from computer</button></p>
-            <p class="drop-zone-note" style="color: #2563eb; font-weight: 600; margin-top: 8px;">Upload a full-sheet colour image.</p>
-            <p class="drop-zone-hint">Supports PNG, JPG, JPEG, WEBP (format A & B)</p>
-          </div>
-
-          <div id="stagedFilesContainer" class="staged-files-list" style="display: none;">
-            <div class="staged-header">
-              <span id="stagedCountLabel" class="font-medium">0 sheets selected</span>
-              <button type="button" class="btn-text-danger" id="btnClearStaged">Clear All</button>
-            </div>
-            <div class="staged-thumbs-grid" id="stagedThumbs"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="action-bar">
-        <button id="btnStartProcessing" class="btn btn-primary btn-lg" disabled>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-          Start Processing Batch (<span id="btnSheetCount">0</span> Sheets)
-        </button>
       </div>
     </section>
 
@@ -190,13 +199,9 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
             Export CSV
           </button>
-          <button id="btnExportBatchPdf" class="btn btn-secondary">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-            Export Batch PDF
-          </button>
-          <button id="btnPrintReport" class="btn btn-secondary">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
-            Print Summary
+          <button id="btnExportCoXlsx" class="btn btn-secondary">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>
+            Export CO Report (.xlsx)
           </button>
         </div>
       </div>
@@ -254,6 +259,53 @@
         </div>
       </div>
 
+      <!-- Compact Collapsible CO Attainment Summary Bar -->
+      <div id="coAttainmentCard" class="co-attainment-card co-compact">
+        <div class="co-header">
+          <div class="co-summary-left">
+            <h3 class="co-title">CO Attainment</h3>
+            <div id="coCompactPills" class="co-compact-pills"></div>
+          </div>
+          <div class="co-controls no-print">
+            <div id="coParamsGroup" class="co-params-group" style="display: none;">
+              <label class="co-param">
+                <span>T</span>
+                <input type="number" id="inputCoMaxMarks" class="form-input mono co-param-input" value="14" min="1" max="100" step="0.5" />
+              </label>
+              <label class="co-param">
+                <span>L3 (&gt;%)</span>
+                <input type="number" id="inputCoL3Pct" class="form-input mono co-param-input" value="65" min="1" max="100" step="1" />
+              </label>
+              <label class="co-param">
+                <span>L2 (&ge;%)</span>
+                <input type="number" id="inputCoL2Pct" class="form-input mono co-param-input" value="50" min="0" max="100" step="1" />
+              </label>
+            </div>
+            <button type="button" id="btnToggleCoTable" class="btn btn-secondary btn-sm">Show Table &#9662;</button>
+          </div>
+        </div>
+        <div id="coTableWrap" class="co-table-wrap" style="display: none;">
+          <table class="co-table">
+            <thead>
+              <tr>
+                <th>CO</th>
+                <th>Question</th>
+                <th>Attempted</th>
+                <th>Avg Marks</th>
+                <th>Avg %</th>
+                <th>Mean AT (1–3)</th>
+                <th>L3 (&gt;<span id="lblCoL3">65</span>%)</th>
+                <th>L2 (&ge;<span id="lblCoL2">50</span>%)</th>
+                <th>L1</th>
+              </tr>
+            </thead>
+            <tbody id="coAttainmentBody">
+              <!-- Populated dynamically -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- Main Review Table -->
       <div class="table-container">
         <table class="review-table">
@@ -296,14 +348,23 @@
       </div>
 
       <div class="modal-body inspector-body">
-        <!-- Left: Image Viewer with Overlays -->
+        <!-- Left: Image Viewer with Overlays & Zoom -->
         <div class="inspector-viewer">
+          <div class="zoom-toolbar">
+            <span class="zoom-toolbar-title">Sheet Preview</span>
+            <div class="zoom-controls">
+              <button type="button" id="btnZoomOut" class="btn btn-secondary btn-sm" title="Zoom out">&minus;</button>
+              <span id="zoomLevelLabel" class="font-mono zoom-level-badge">100%</span>
+              <button type="button" id="btnZoomIn" class="btn btn-secondary btn-sm" title="Zoom in">+</button>
+              <button type="button" id="btnZoomReset" class="btn btn-secondary btn-sm" title="Fit to view">Fit</button>
+            </div>
+          </div>
           <div class="image-wrapper" id="imageWrapper">
-            <img id="inspectorImg" src="" alt="Exam sheet crop" />
+            <img id="inspectorImg" src="" alt="Exam sheet crop" draggable="false" />
             <div id="overlayBoxes" class="overlay-layer"></div>
           </div>
           <div class="image-viewer-hint">
-            <span>Scroll / Drag to inspect alignment comb and total marks crop</span>
+            <span>Scroll wheel or use + / &minus; to zoom &bull; Drag to pan when zoomed</span>
           </div>
         </div>
 
@@ -364,7 +425,10 @@
                   <span id="rawQ5Text" class="qmark-box-hint">--</span>
                 </div>
               </div>
-              <div class="raw-value-hint mt-1">Sum Q1..Q5: <span id="inspectorQSum" class="font-mono font-semibold">--</span> | Agreement: <span id="inspectorSumStatus" class="font-mono">--</span></div>
+              <div id="inspectorSumBox" class="sum-agreement-box sum-unavailable mt-2">
+                <span>Sum Q1..Q5: <strong id="inspectorQSum" class="font-mono">--</strong></span>
+                <span id="inspectorSumStatus" class="sum-status-label font-mono">--</span>
+              </div>
             </div>
 
             <div class="field-edit-group mt-3">
@@ -374,7 +438,10 @@
           </div>
 
           <div class="inspector-actions">
-            <button id="btnSaveInspector" class="btn btn-primary w-full">Save & Confirm Sheet</button>
+            <div class="inspector-action-row">
+              <button id="btnSaveInspector" class="btn btn-primary" style="flex: 1;">Save & Confirm Sheet</button>
+              <button id="btnDeleteSheetInspector" type="button" class="btn btn-danger-outline" title="Remove this sheet from the batch">Delete Sheet</button>
+            </div>
             <div class="nav-prev-next mt-2">
               <button id="btnPrevSheet" class="btn btn-secondary btn-sm">&larr; Previous</button>
               <span id="sheetNavIndex" class="font-mono text-muted text-sm">1 of 10</span>
@@ -382,39 +449,6 @@
             </div>
           </div>
         </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- ========================================== -->
-  <!-- MODAL: SETTINGS (API SERVER URL)           -->
-  <!-- ========================================== -->
-  <div id="settingsModal" class="modal-overlay no-print" style="display: none;">
-    <div class="modal-dialog">
-      <div class="modal-header">
-        <h3>Backend API Server Configuration</h3>
-        <button class="btn-close" id="btnCloseSettings">&times;</button>
-      </div>
-      <div class="modal-body">
-        <div class="form-group">
-          <label for="inputApiBaseUrl">FastAPI Base URL</label>
-          <input type="url" id="inputApiBaseUrl" value="http://localhost:8000" class="form-input mono" />
-          <span class="field-hint">The root URL where uvicorn is serving the OCR backend.</span>
-        </div>
-
-        <div class="form-group">
-          <label for="inputApiKey">API Key</label>
-          <input type="password" id="inputApiKey" value="ep_admin_master_secret_key_deploy2" class="form-input mono" placeholder="Enter API Key" />
-          <span class="field-hint">API Key passed via X-API-Key header to authenticate requests.</span>
-        </div>
-
-        <div class="server-test-result" id="serverTestResult">
-          <!-- Diagnostics display -->
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button id="btnTestApi" class="btn btn-secondary">Test Connection</button>
-        <button id="btnSaveSettings" class="btn btn-primary">Save Changes</button>
       </div>
     </div>
   </div>

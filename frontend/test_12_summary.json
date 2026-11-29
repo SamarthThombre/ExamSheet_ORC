@@ -60,7 +60,7 @@
       "q4": "",
       "q5": "",
       "app_status": "OK / Verified",
-      "app_message": "NO_KNOWN_CODE_MATCH",
+      "app_message": "NO_KNOWN_CODE_MATCH; LOW_CONFIDENCE_0.58",
       "rescan_action_available": false
     },
     {
@@ -124,7 +124,7 @@
       "q4": "",
       "q5": "",
       "app_status": "Check",
-      "app_message": "LOW_CONFIDENCE_0.80; NO_KNOWN_CODE_MATCH; LOW_CONFIDENCE_0.00",
+      "app_message": "LOW_CONFIDENCE_0.75; NO_KNOWN_CODE_MATCH; LOW_CONFIDENCE_0.00",
       "rescan_action_available": false
     },
     {
@@ -188,7 +188,7 @@
       "q4": "",
       "q5": "",
       "app_status": "OK / Verified",
-      "app_message": "Clean reading",
+      "app_message": "NO_KNOWN_CODE_MATCH; LOW_CONFIDENCE_0.49",
       "rescan_action_available": false
     },
     {
@@ -213,14 +213,14 @@
       "type": "uncropped",
       "detected_format": "format_original",
       "enrolment_no": "0801CA251009",
-      "marks": "",
+      "marks": 1,
       "q1": "",
       "q2": "",
       "q3": "",
       "q4": "",
       "q5": "",
       "app_status": "Check",
-      "app_message": "COMB_NOT_FULLY_DETECTED; LOW_COMB_QUALITY_0.23; CROP_STATUS_FALLBACK_NOMINAL_ROI; FALLBACK_NOMINAL_ROI; LOW_CONFIDENCE_0.85; NO_KNOWN_CODE_MATCH; LOW_CONFIDENCE_0.00; TOTAL_MARKS_REVIEW_EMPTY,RHS_MISSING,needs_review",
+      "app_message": "COMB_NOT_FULLY_DETECTED; LOW_COMB_QUALITY_0.23; CROP_STATUS_FALLBACK_NOMINAL_ROI; FALLBACK_NOMINAL_ROI; NO_KNOWN_CODE_MATCH; LOW_CONFIDENCE_0.00; TOTAL_MARKS_REVIEW_LOW_CONFIDENCE,needs_review",
       "rescan_action_available": false
     },
     {

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import APIRouter, File, UploadFile, Form, HTTPException, Depends, Request, status
+from fastapi import APIRouter, Body, File, UploadFile, Form, HTTPException, Depends, Request, status
 from fastapi.responses import JSONResponse
 
 from app.config import settings
@@ -42,6 +42,7 @@ from ocr_v2.review import BatchReviewManager
 
 logger = logging.getLogger("api.jobs")
 router = APIRouter(prefix="/v2/jobs", tags=["Jobs API"])
+history_router = APIRouter(prefix="/v2/history", tags=["Batch History"])
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 JOBS_DIR = Path(settings.UPLOAD_DIR)
@@ -89,6 +90,22 @@ class JobStore:
                     error TEXT,
                     upload_dir TEXT NOT NULL,
                     meta_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS batch_history (
+                    batch_id TEXT PRIMARY KEY,
+                    key_id TEXT NOT NULL,
+                    exam_name TEXT NOT NULL,
+                    subject_code TEXT NOT NULL,
+                    sheet_count INTEGER NOT NULL,
+                    ok_count INTEGER DEFAULT 0,
+                    review_count INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
                 )
                 """
             )
@@ -463,6 +480,123 @@ class JobStore:
         logger.info(f"Deleted job '{job_id}' and wiped storage directory.")
         return {"job_id": job_id, "deleted": True}
 
+    def save_history_batch(self, key_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Persists or updates a UI processed batch snapshot inside SQLite batch_history."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        batch_id = str(payload.get("batch_id") or "").strip() or f"batch_{uuid.uuid4().hex[:12]}"
+        exam_name = str(payload.get("exam_name") or "Exam Batch").strip()
+        subject_code = str(payload.get("subject_code") or "").strip().upper()
+        sheets = payload.get("sheets") if isinstance(payload.get("sheets"), list) else []
+        sheet_count = len(sheets)
+        rescan_count = sum(1 for s in sheets if s.get("rescan_recommended"))
+        check_count = sum(1 for s in sheets if not s.get("rescan_recommended") and s.get("needs_review") and not s.get("is_confirmed"))
+        review_count = rescan_count + check_count
+        ok_count = max(0, sheet_count - review_count)
+
+        stored_payload = dict(payload)
+        stored_payload["batch_id"] = batch_id
+        stored_payload["exam_name"] = exam_name
+        stored_payload["subject_code"] = subject_code
+        payload_str = json.dumps(stored_payload, ensure_ascii=False)
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT key_id, created_at FROM batch_history WHERE batch_id = ?", (batch_id,))
+            existing = cursor.fetchone()
+            if existing:
+                if existing[0] != key_id:
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: batch owned by another key.")
+                created_at = existing[1]
+            else:
+                created_at = now_iso
+
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO batch_history
+                (batch_id, key_id, exam_name, subject_code, sheet_count, ok_count, review_count, created_at, updated_at, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (batch_id, key_id, exam_name, subject_code, sheet_count, ok_count, review_count, created_at, now_iso, payload_str),
+            )
+            conn.commit()
+
+        logger.info(f"Saved batch history '{batch_id}' ({sheet_count} sheets).")
+        return {
+            "batch_id": batch_id,
+            "exam_name": exam_name,
+            "subject_code": subject_code,
+            "sheet_count": sheet_count,
+            "ok_count": ok_count,
+            "review_count": review_count,
+            "created_at": created_at,
+            "updated_at": now_iso,
+        }
+
+    def list_history_batches(self, caller_key: KeyInfo, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if caller_key.role == "admin":
+                cursor.execute(
+                    """
+                    SELECT batch_id, exam_name, subject_code, sheet_count, ok_count, review_count, created_at, updated_at
+                    FROM batch_history ORDER BY updated_at DESC LIMIT ?
+                    """,
+                    (limit,),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT batch_id, exam_name, subject_code, sheet_count, ok_count, review_count, created_at, updated_at
+                    FROM batch_history WHERE key_id = ? ORDER BY updated_at DESC LIMIT ?
+                    """,
+                    (caller_key.key_id, limit),
+                )
+            rows = cursor.fetchall()
+        return [
+            {
+                "batch_id": r[0],
+                "exam_name": r[1],
+                "subject_code": r[2],
+                "sheet_count": r[3],
+                "ok_count": r[4],
+                "review_count": r[5],
+                "created_at": r[6],
+                "updated_at": r[7],
+            }
+            for r in rows
+        ]
+
+    def get_history_batch(self, batch_id: str, caller_key: KeyInfo) -> Dict[str, Any]:
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT key_id, payload_json, created_at, updated_at FROM batch_history WHERE batch_id = ?",
+                (batch_id,),
+            )
+            row = cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Batch '{batch_id}' not found.")
+        if caller_key.role != "admin" and caller_key.key_id != row[0]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: batch owned by another key.")
+        data = json.loads(row[1])
+        data["created_at"] = row[2]
+        data["updated_at"] = row[3]
+        return data
+
+    def delete_history_batch(self, batch_id: str, caller_key: KeyInfo) -> Dict[str, Any]:
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT key_id FROM batch_history WHERE batch_id = ?", (batch_id,))
+            row = cursor.fetchone()
+            if not row:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Batch '{batch_id}' not found.")
+            if caller_key.role != "admin" and caller_key.key_id != row[0]:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: batch owned by another key.")
+            conn.execute("DELETE FROM batch_history WHERE batch_id = ?", (batch_id,))
+            conn.commit()
+        logger.info(f"Deleted batch history '{batch_id}'.")
+        return {"batch_id": batch_id, "deleted": True}
+
 
 job_store = JobStore(DB_PATH, JOBS_DIR)
 
@@ -554,3 +688,27 @@ async def trigger_drain_shutdown(current_key: KeyInfo = Depends(require_admin)):
     """Initiates application-level drain: in-flight jobs abort cleanly, new uploads return 503."""
     job_store.initiate_shutdown()
     return {"status": "shutting_down", "message": "Server drain initiated. New uploads will be refused (503)."}
+
+
+@history_router.get("")
+async def list_batch_history(current_key: KeyInfo = Depends(get_current_key)):
+    """Lists saved processed batches for the Recent Batches sidebar."""
+    return {"batches": job_store.list_history_batches(current_key)}
+
+
+@history_router.post("")
+async def save_batch_history(payload: Dict[str, Any] = Body(...), current_key: KeyInfo = Depends(get_current_key)):
+    """Saves or updates a processed batch snapshot in SQLite."""
+    return job_store.save_history_batch(current_key.key_id, payload)
+
+
+@history_router.get("/{batch_id}")
+async def get_batch_history(batch_id: str, current_key: KeyInfo = Depends(get_current_key)):
+    """Loads a saved processed batch for review."""
+    return job_store.get_history_batch(batch_id, current_key)
+
+
+@history_router.delete("/{batch_id}")
+async def delete_batch_history(batch_id: str, current_key: KeyInfo = Depends(get_current_key)):
+    """Deletes a saved processed batch from history."""
+    return job_store.delete_history_batch(batch_id, current_key)

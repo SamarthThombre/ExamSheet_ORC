@@ -112,7 +112,7 @@ body {
   border-radius: 9999px;
   font-size: 0.8rem;
   font-weight: 600;
-  cursor: pointer;
+  cursor: default;
   border: 1px solid var(--neutral-300);
   background-color: var(--neutral-100);
   transition: all 0.2s ease;
@@ -1199,4 +1199,406 @@ body {
   tr {
     page-break-inside: avoid;
   }
+}
+
+/* ==============================================================================
+   CO Attainment Panel (View 3)
+   ============================================================================== */
+.co-attainment-card {
+  background-color: #ffffff;
+  border: 1px solid var(--neutral-200);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 0.9rem;
+  overflow: hidden;
+}
+
+.co-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  padding: 0.5rem 0.9rem;
+  background-color: var(--neutral-50);
+  border-bottom: 1px solid var(--neutral-200);
+}
+
+.co-summary-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.co-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--neutral-900);
+  margin: 0;
+}
+
+.co-compact-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.co-compact-pill {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  background-color: #ffffff;
+  border: 1px solid var(--neutral-200);
+  color: var(--neutral-700);
+}
+
+.co-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.co-params-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.co-param {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--neutral-700);
+}
+
+.co-param-input {
+  width: 54px;
+  padding: 0.18rem 0.3rem;
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.co-table-wrap {
+  overflow-x: auto;
+}
+
+.co-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  text-align: center;
+}
+
+.co-table th {
+  background-color: #ffffff;
+  border-bottom: 1px solid var(--neutral-200);
+  padding: 0.35rem 0.55rem;
+  font-weight: 600;
+  color: var(--neutral-600);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.co-table td {
+  padding: 0.32rem 0.55rem;
+  border-bottom: 1px solid var(--neutral-100);
+  font-family: var(--font-mono);
+}
+
+.co-table td:first-child,
+.co-table th:first-child {
+  font-weight: 700;
+  text-align: left;
+  padding-left: 0.9rem;
+}
+
+.co-badge {
+  display: inline-block;
+  min-width: 24px;
+  padding: 0.08rem 0.4rem;
+  border-radius: 9999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.co-badge-l3 { background-color: #dcfce7; color: #166534; }
+.co-badge-l2 { background-color: #fef3c7; color: #92400e; }
+.co-badge-l1 { background-color: #fee2e2; color: #991b1b; }
+
+/* ==============================================================================
+   Home Screen Recent Batches Sidebar
+   ============================================================================== */
+.home-layout {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 1.5rem;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .home-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.recent-sidebar {
+  padding: 1rem;
+  position: sticky;
+  top: 76px;
+  max-height: calc(100vh - 96px);
+  display: flex;
+  flex-direction: column;
+}
+
+.recent-sidebar-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 0.65rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--neutral-200);
+}
+
+.recent-sidebar-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--neutral-900);
+}
+
+.btn-icon-sm {
+  background: var(--neutral-100);
+  border: 1px solid var(--neutral-200);
+  border-radius: var(--radius-sm);
+  width: 28px;
+  height: 28px;
+  cursor: pointer;
+  color: var(--neutral-600);
+  font-size: 0.9rem;
+}
+.btn-icon-sm:hover {
+  background: var(--neutral-200);
+  color: var(--neutral-900);
+}
+
+.recent-batches-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  overflow-y: auto;
+  max-height: 68vh;
+}
+
+.recent-empty {
+  font-size: 0.82rem;
+  padding: 0.75rem 0.25rem;
+  text-align: center;
+}
+
+.recent-item {
+  border: 1px solid var(--neutral-200);
+  border-radius: var(--radius-md);
+  padding: 0.65rem 0.75rem;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+  position: relative;
+}
+
+.recent-item:hover {
+  border-color: var(--primary);
+  background: var(--primary-light);
+}
+
+.recent-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.recent-item-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--neutral-900);
+  word-break: break-word;
+}
+
+.recent-item-del {
+  background: none;
+  border: none;
+  color: var(--neutral-400);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.recent-item-del:hover {
+  color: var(--danger);
+}
+
+.recent-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+  margin-top: 0.35rem;
+  font-size: 0.73rem;
+  color: var(--neutral-600);
+}
+
+.recent-item-date {
+  font-size: 0.7rem;
+  color: var(--neutral-400);
+  margin-top: 0.2rem;
+}
+
+/* ==============================================================================
+   Inspector Image Zoom & Delete Action
+   ============================================================================== */
+.zoom-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.45rem 0.75rem;
+  background-color: #ffffff;
+  border-bottom: 1px solid var(--neutral-200);
+}
+
+.zoom-toolbar-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--neutral-600);
+}
+
+.zoom-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.zoom-level-badge {
+  font-size: 0.75rem;
+  min-width: 44px;
+  text-align: center;
+  color: var(--neutral-700);
+}
+
+.image-wrapper.is-zoomed {
+  align-items: flex-start;
+  justify-content: flex-start;
+  cursor: grab;
+}
+
+.image-wrapper.is-zoomed.is-dragging {
+  cursor: grabbing;
+}
+
+.image-wrapper.is-zoomed img {
+  max-width: none;
+  max-height: none;
+}
+
+.inspector-action-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.btn-danger-outline {
+  background-color: #ffffff;
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+}
+
+.btn-danger-outline:hover {
+  background-color: var(--danger-bg);
+  border-color: var(--danger);
+}
+
+/* ==============================================================================
+   Review Status Dots, Reason Cap & Inspector Sum Agreement Box
+   ============================================================================== */
+.review-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.review-dot-ok {
+  background-color: var(--success);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
+}
+
+.review-dot-inspect {
+  background-color: var(--danger);
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.22);
+}
+
+.reason-cell {
+  max-width: 280px;
+}
+
+.reason-tags-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.reason-tag.reason-summary {
+  font-weight: 600;
+  cursor: help;
+}
+
+.sum-agreement-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--neutral-200);
+  background-color: var(--neutral-100);
+  color: var(--neutral-600);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.sum-agreement-box.sum-agree {
+  background-color: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+}
+
+.sum-agreement-box.sum-mismatch {
+  background-color: #fee2e2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.sum-agreement-box.sum-grace {
+  background-color: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: #92400e;
+}
+
+.sum-agreement-box.sum-unavailable {
+  background-color: var(--neutral-100);
+  border-color: var(--neutral-200);
+  color: var(--neutral-600);
+}
+
+.sum-status-label {
+  font-weight: 700;
+  text-align: right;
 }

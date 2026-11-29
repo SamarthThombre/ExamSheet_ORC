@@ -1,15 +1,15 @@
 {
   "milestone": "DEPLOY-2c_FREEZE",
-  "version": "2.1.0",
-  "generated_at_utc": "2026-11-27T17:25:34.088821+00:00",
-  "manifest_hash": "8bfdcb17e1dbf04fee02dace48a26978378e1ac81bd2784d3067ce2da42921f3",
+  "version": "2.1.2",
+  "generated_at_utc": "2026-11-29T11:55:57.095647+00:00",
+  "manifest_hash": "a102c9ff66cc5e32f8c6a06c7ba8a0eca2606b183930b06ca916cba1bb5934e0",
   "file_count": 45,
   "files": {
     "app/__init__.py": "b71dc8ad273ff5ea29e9854320b441e8424bb049fa96841f29219032ced192bf",
     "app/auth.py": "7b68b01b921866d6fc0c96e923dcb233b78788d2451f0b40cf8ddca513a9be0a",
-    "app/config.py": "20df967f9eeb19e6a7a29f57b28b9f6c813a2f1f6db9b64c8eaf14e89459def3",
-    "app/jobs.py": "e1b144a2b3ccbffec21f59cfc8b3d16967bc1945e842d1c77969ab3d9f64f1cc",
-    "app/main.py": "d179866a7e3bf13a4c3cdd0263ac1ef0a7340433aaff85b386f5ceed5959a60a",
+    "app/config.py": "de45e97f5fea08f6b4e20002f7f4cea2db75088b7ee87b0e5c3b957ae7e985ca",
+    "app/jobs.py": "413f22909fb76e2f5cda99f3a8793f1a92a31d452baef737f656b1c567cb8732",
+    "app/main.py": "3a71ef6fb118227bac996a1cead251993eff5493dd45544f79a7cf12acd88760",
     "app/manifest_helper.py": "d9dd3ced30140c4333a814f0af670e71d91d034c9b0c993e3f30795a40d3d112",
     "app/metrics.py": "29e2da886c9c3f1173aac8b2ab66aa8c1ad95fb8c6ad6dbec1b7435ef88d8f9a",
     "app/operations.py": "e17aedae52d3d15597160a7cd0d3c502d912a1a9d050ffbc1212d190881ba8d0",
@@ -21,7 +21,7 @@
     "app/validators.py": "6a0dff1b1775e7751e5610542516cb4612b0966a5462926c6346fa4959c9f30b",
     "ocr_v2/__init__.py": "abfc1a7236276fef82cc240bcaf326813fecf828cae0656ad7357242e0c780e4",
     "ocr_v2/batch.py": "fa4d5ae8a5ceb6978d630f692a1eaa255072a8d2f5db7b75b2ab69f95a6191b1",
-    "ocr_v2/cell_reader.py": "dfbc67a2fd1f423dd2b8d0d4ca680a8d259d7a62a15b8355c5edf0f6f72f5cd8",
+    "ocr_v2/cell_reader.py": "d0405d5e704e2ae39ca2e82aa524765fa4c05b7169ce5c7f60581e952d0286b6",
     "ocr_v2/fields.py": "21cdf73fd5ad1751ef0895cd2edfa2e36bd808a7b0bab473ce77f71e76e83d8c",
     "ocr_v2/formats.py": "7fb3fc5c9b75c609fcfd4aa307a9e0faacf23644c734ac44fd7345f8163526d6",
     "ocr_v2/normalise.py": "eb5b20ae71e8d7eed2a9eb27e0570952e34dd9568cbadeef7992651344d7cdb5",
@@ -46,9 +46,9 @@
     "configs/formats/format_original.yaml": "8f7e39475edecdd7b3ba63b4c58b134bbad6fd2525df5b4ceadf4b536b3534f7",
     "configs/formats/format_v2.yaml": "85db095871e51669e648ce59b899ddf57c8c6322d763e44c9e51cb2c84e57d06",
     "models/PP-OCRv6_medium_rec_onnx/inference.onnx": "9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba",
-    "models/manifest.json": "62b67f08f0b4a70b682c8c9359cd25dca36231d70682d89bceb9ba95ad51ba0f",
+    "models/manifest.json": "b2275f34a6b0ba41faa96de3a9bf803508246932be0895ebc549846dc55b7fef",
     "requirements-prod.txt": "380c076ba904a529c66533cbbde074fdc857bedc3c8fb3c53557dd30e72f64d2",
     "Dockerfile": "2625cb29c50c8c8c20850238bf603365474bd15c217d2b398a3219fdae801097",
-    "VERSION": "c89b87c262e9d5ffd20e73aac74a1772adcc9f5a21682cc33adcf5086e5fef5c"
+    "VERSION": "9f6271951edca02e0c8a669a79930626717b77f0443ad8a327b93a52e4194829"
   }
 }

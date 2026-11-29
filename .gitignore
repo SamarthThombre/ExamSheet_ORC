@@ -9,9 +9,17 @@ htmlcov/
 
 # Virtual Environments
 .venv/
+.venv-build/
 venv/
 env/
 ENV/
+
+# PyInstaller / Installer Build Outputs
+build/
+dist/
+
+# Scratch Server
+share_games_server.py
 
 # Temporary and Upload Directories
 tmp/

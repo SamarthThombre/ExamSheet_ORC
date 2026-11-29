@@ -9,12 +9,13 @@ if not exist "%EXE_PATH%" (
     exit /b 1
 )
 
-rem If already running, let desktop_launcher open /ui/ in the browser and exit
+rem If already running, let desktop_launcher discover the active ExamScan port (8000-8010) and open /ui/
 tasklist /FI "IMAGENAME eq examscan_ocr.exe" 2>NUL | find /I "examscan_ocr.exe" >NUL
 if "%ERRORLEVEL%"=="0" (
-    start "" "http://127.0.0.1:8000/ui/"
+    start "ExamScan OCR Browser" /MIN "%EXE_PATH%"
     exit /b 0
 )
 
+echo Starting ExamScan OCR Server... (Loading AI/OCR models, browser opens automatically)
 start "ExamScan OCR Server" /MIN "%EXE_PATH%"
 exit /b 0

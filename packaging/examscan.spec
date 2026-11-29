@@ -16,8 +16,7 @@ datas = [
     (str(ROOT / "frontend" / "index.html"), "frontend"),
     (str(ROOT / "frontend" / "app.js"), "frontend"),
     (str(ROOT / "frontend" / "styles.css"), "frontend"),
-    # Vendored ONNX models & metadata (exclude legacy .pt weights)
-    (str(ROOT / "models" / "best.onnx"), "models"),
+    # Vendored ONNX models & metadata (exclude legacy .pt / .onnx weights)
     (str(ROOT / "models" / "checksums.json"), "models"),
     (str(ROOT / "models" / "manifest.json"), "models"),
     (str(ROOT / "models" / "registry.json"), "models"),
@@ -56,6 +55,11 @@ excludes = [
     "matplotlib",
     "scipy",
     "tkinter",
+    "pytest",
+    "tests",
+    "tests_v2",
+    "experiments",
+    "ocr",
 ]
 
 a = Analysis(
