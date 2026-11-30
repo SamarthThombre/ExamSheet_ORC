@@ -742,6 +742,11 @@
     // View 1: New Batch
     inputExamName: document.getElementById('inputExamName'),
     inputSubjectCode: document.getElementById('inputSubjectCode'),
+    inputNewCoMaxMarks: document.getElementById('inputNewCoMaxMarks'),
+    inputNewCoL3Pct: document.getElementById('inputNewCoL3Pct'),
+    inputNewCoL2Pct: document.getElementById('inputNewCoL2Pct'),
+    lblNewCoL3Hint: document.getElementById('lblNewCoL3Hint'),
+    lblNewCoL2Hint: document.getElementById('lblNewCoL2Hint'),
     btnDownloadSampleRoster: document.getElementById('btnDownloadSampleRoster'),
     rosterDropArea: document.getElementById('rosterDropArea'),
     inputRosterFile: document.getElementById('inputRosterFile'),
@@ -771,17 +776,26 @@
 
     // View 3: Review
     revSubjectBadge: document.getElementById('revSubjectBadge'),
+    revStatusChip: document.getElementById('revStatusChip'),
+    revStatusChipText: document.getElementById('revStatusChipText'),
+    revExamTitle: document.getElementById('revExamTitle'),
     revExamBadge: document.getElementById('revExamBadge'),
+    btnOpenCoSettings: document.getElementById('btnOpenCoSettings'),
+    btnStudentListInfo: document.getElementById('btnStudentListInfo'),
+    revRosterCountPill: document.getElementById('revRosterCountPill'),
     alertContainer: document.getElementById('alertContainer'),
     countTotal: document.getElementById('countTotal'),
     countOk: document.getElementById('countOk'),
     countCheck: document.getElementById('countCheck'),
     countRescan: document.getElementById('countRescan'),
+    countAvgTotal: document.getElementById('countAvgTotal'),
+    countAvgConf: document.getElementById('countAvgConf'),
     chipAllCount: document.getElementById('chipAllCount'),
     chipCheckCount: document.getElementById('chipCheckCount'),
     chipRescanCount: document.getElementById('chipRescanCount'),
     chipOkCount: document.getElementById('chipOkCount'),
     inputSearchRoll: document.getElementById('inputSearchRoll'),
+    tableShowingCount: document.getElementById('tableShowingCount'),
     reviewTableBody: document.getElementById('reviewTableBody'),
     missingRosterBox: document.getElementById('missingRosterBox'),
     missingRosterToggle: document.getElementById('missingRosterToggle'),
@@ -791,7 +805,10 @@
     btnExportCsv: document.getElementById('btnExportCsv'),
     btnExportCoXlsx: document.getElementById('btnExportCoXlsx'),
     coAttainmentCard: document.getElementById('coAttainmentCard'),
-    coCompactPills: document.getElementById('coCompactPills'),
+    coCardGrid: document.getElementById('coCardGrid'),
+    coOverallLevelBadge: document.getElementById('coOverallLevelBadge'),
+    coSubtitleSummary: document.getElementById('coSubtitleSummary'),
+    btnCoCardSettings: document.getElementById('btnCoCardSettings'),
     coParamsGroup: document.getElementById('coParamsGroup'),
     btnToggleCoTable: document.getElementById('btnToggleCoTable'),
     coTableWrap: document.getElementById('coTableWrap'),
@@ -802,6 +819,17 @@
     inputCoL2Pct: document.getElementById('inputCoL2Pct'),
     lblCoL3: document.getElementById('lblCoL3'),
     lblCoL2: document.getElementById('lblCoL2'),
+
+    // CO Settings Modal
+    coSettingsModal: document.getElementById('coSettingsModal'),
+    btnCloseCoSettings: document.getElementById('btnCloseCoSettings'),
+    btnCancelCoSettings: document.getElementById('btnCancelCoSettings'),
+    btnApplyCoSettings: document.getElementById('btnApplyCoSettings'),
+    btnResetCoDefaults: document.getElementById('btnResetCoDefaults'),
+    modalCoMaxMarks: document.getElementById('modalCoMaxMarks'),
+    modalCoL3Pct: document.getElementById('modalCoL3Pct'),
+    modalCoL2Pct: document.getElementById('modalCoL2Pct'),
+    coModalQuestionsGrid: document.getElementById('coModalQuestionsGrid'),
 
     // Export Confirmation Modal
     exportConfirmModal: document.getElementById('exportConfirmModal'),
@@ -984,8 +1012,13 @@
       }
 
       el.recentBatchesList.innerHTML = batches.map(b => {
-        const dtStr = b.updated_at ? new Date(b.updated_at).toLocaleString() : '';
-        const sizeBadge = b.payload_kb ? `<span>&bull; ${b.payload_kb} KB</span>` : '';
+        const dtStr = b.updated_at ? new Date(b.updated_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+        const sc = Number(b.sheet_count) || 0;
+        const ok = Number(b.ok_count) || 0;
+        const rev = Number(b.review_count) || 0;
+        const revRate = sc > 0 ? Math.round((rev / sc) * 100) : 0;
+        const warnCls = revRate > 30 ? 'is-warn' : '';
+        const sizeLabel = b.payload_kb ? ` &bull; ${b.payload_kb} KB` : '';
         return `
           <div class="recent-item" data-batch-id="${escapeHtml(b.batch_id)}">
             <div class="recent-item-top">
@@ -996,12 +1029,37 @@
               </div>
             </div>
             <div class="recent-item-meta">
-              <span class="badge badge-primary font-mono">${escapeHtml(b.subject_code || '--')}</span>
-              <span>${b.sheet_count || 0} sheets</span>
-              <span>&bull; ${b.ok_count || 0} OK</span>
-              ${sizeBadge}
+              <span class="badge badge-indigo font-mono">${escapeHtml(b.subject_code || '--')}</span>
             </div>
-            <div class="recent-item-date">${escapeHtml(dtStr)}</div>
+            <div class="recent-stats-grid">
+              <div>
+                <span class="recent-stat-lbl">Sheets</span>
+                <span class="recent-stat-num text-slate-900">${sc}</span>
+              </div>
+              <div>
+                <span class="recent-stat-lbl">Verified</span>
+                <span class="recent-stat-num text-emerald">${ok}</span>
+              </div>
+              <div>
+                <span class="recent-stat-lbl">Flagged</span>
+                <span class="recent-stat-num text-amber">${rev}</span>
+              </div>
+            </div>
+            ${sc > 0 ? `
+              <div class="recent-progress-wrap">
+                <div class="recent-progress-top">
+                  <span>Flagged Rate</span>
+                  <span class="font-semibold">${revRate}%</span>
+                </div>
+                <div class="recent-progress-track">
+                  <div class="recent-progress-bar ${warnCls}" style="width: ${Math.min(100, revRate)}%;"></div>
+                </div>
+              </div>
+            ` : ''}
+            <div class="recent-footer">
+              <span class="text-muted" style="font-size:0.68rem;">${escapeHtml(dtStr)}${sizeLabel}</span>
+              <span class="recent-view-link">View Batch &rarr;</span>
+            </div>
           </div>
         `;
       }).join('');
@@ -1104,9 +1162,7 @@
       state.rosterList = Array.isArray(data.roster_list) ? data.roster_list : [];
       state.rosterDetails = data.roster_details || {};
       state.coConfig = normalizeCoConfig(data.co_config || loadSavedCoConfig());
-      if (el.inputCoMaxMarks) el.inputCoMaxMarks.value = state.coConfig.maxMarks;
-      if (el.inputCoL3Pct) el.inputCoL3Pct.value = state.coConfig.l3Pct;
-      if (el.inputCoL2Pct) el.inputCoL2Pct.value = state.coConfig.l2Pct;
+      syncCoInputs(state.coConfig);
       state.processedSheets = Array.isArray(data.sheets) ? data.sheets : [];
       state.activeFilter = 'ALL';
       state.searchQuery = '';
@@ -1151,10 +1207,38 @@
     });
   }
 
-  // Restore saved CO defaults into View 3 inputs on startup
-  if (el.inputCoMaxMarks) el.inputCoMaxMarks.value = state.coConfig.maxMarks;
-  if (el.inputCoL3Pct) el.inputCoL3Pct.value = state.coConfig.l3Pct;
-  if (el.inputCoL2Pct) el.inputCoL2Pct.value = state.coConfig.l2Pct;
+  function syncCoInputs(cfg) {
+    const c = normalizeCoConfig(cfg);
+    if (el.inputCoMaxMarks) el.inputCoMaxMarks.value = c.maxMarks;
+    if (el.inputCoL3Pct) el.inputCoL3Pct.value = c.l3Pct;
+    if (el.inputCoL2Pct) el.inputCoL2Pct.value = c.l2Pct;
+    if (el.inputNewCoMaxMarks) el.inputNewCoMaxMarks.value = c.maxMarks;
+    if (el.inputNewCoL3Pct) el.inputNewCoL3Pct.value = c.l3Pct;
+    if (el.inputNewCoL2Pct) el.inputNewCoL2Pct.value = c.l2Pct;
+    if (el.lblNewCoL3Hint) el.lblNewCoL3Hint.textContent = `Lvl 3 if > ${c.l3Pct}%`;
+    if (el.lblNewCoL2Hint) el.lblNewCoL2Hint.textContent = `Lvl 2 if >= ${c.l2Pct}%, else 1`;
+  }
+
+  // Restore saved CO defaults across View 1 & View 3 inputs on startup
+  syncCoInputs(state.coConfig);
+
+  [el.inputNewCoMaxMarks, el.inputNewCoL3Pct, el.inputNewCoL2Pct].forEach(inp => {
+    if (!inp) return;
+    inp.addEventListener('input', () => {
+      const mVal = parseFloat(el.inputNewCoMaxMarks?.value);
+      const l3Val = parseFloat(el.inputNewCoL3Pct?.value);
+      const l2Val = parseFloat(el.inputNewCoL2Pct?.value);
+      state.coConfig = normalizeCoConfig(state.coConfig);
+      if (mVal > 0 && inp === el.inputNewCoMaxMarks) {
+        state.coConfig.maxMarks = mVal;
+        state.coConfig.questions.forEach(q => { q.maxMarks = mVal; });
+      }
+      if (l3Val > 0) state.coConfig.l3Pct = l3Val;
+      if (Number.isFinite(l2Val) && l2Val >= 0) state.coConfig.l2Pct = l2Val;
+      persistCoConfig(state.coConfig);
+      syncCoInputs(state.coConfig);
+    });
+  });
 
   // ============================================================================
   // Backend Health Ping & Settings
@@ -1967,28 +2051,63 @@
   // Review Dashboard View (View 3)
   // ============================================================================
   function renderReviewDashboard() {
-    el.revSubjectBadge.textContent = `SUBJ: ${state.subjectCodeDeclared || 'NOT SPECIFIED'}`;
+    el.revSubjectBadge.textContent = state.subjectCodeDeclared || 'NOT SPECIFIED';
+    if (el.revExamTitle) el.revExamTitle.textContent = state.examName || 'Exam Evaluation Batch';
     el.revExamBadge.textContent = `EXAM: ${state.examName || 'UNNAMED'}`;
+    if (el.revRosterCountPill) el.revRosterCountPill.textContent = String(state.rosterList.length || 0);
 
     // Render Diagnostic Warning Banners
     renderAlertBanners();
 
-    // Update Metric Counters
+    // Update 6-Metric Counters (matching MERN BatchDetailPage)
     let total = state.processedSheets.length;
     let rescan = 0;
     let check = 0;
     let ok = 0;
+    let marksSum = 0;
+    let marksCnt = 0;
+    let confSum = 0;
+    let confCnt = 0;
 
     state.processedSheets.forEach(s => {
       if (s.rescan_recommended) rescan++;
       else if (s.needs_review && !s.is_confirmed) check++;
       else ok++;
+
+      const totNum = parseMarkNum(s.final_total_marks);
+      if (totNum !== null) {
+        marksSum += totNum;
+        marksCnt++;
+      }
+      if (s.enrolment && Number.isFinite(Number(s.enrolment.confidence)) && s.enrolment.confidence > 0) {
+        confSum += Number(s.enrolment.confidence);
+        confCnt++;
+      }
     });
 
     el.countTotal.textContent = total;
     el.countOk.textContent = ok;
     el.countCheck.textContent = check;
     el.countRescan.textContent = rescan;
+    if (el.countAvgTotal) {
+      el.countAvgTotal.textContent = marksCnt > 0 ? (marksSum / marksCnt).toFixed(1) : '--';
+    }
+    if (el.countAvgConf) {
+      el.countAvgConf.textContent = confCnt > 0 ? `${Math.round((confSum / confCnt) * 100)}%` : '--%';
+    }
+
+    if (el.revStatusChip && el.revStatusChipText) {
+      if (rescan > 0) {
+        el.revStatusChip.className = 'status-chip status-chip-danger';
+        el.revStatusChipText.textContent = `${rescan} Rescan`;
+      } else if (check > 0) {
+        el.revStatusChip.className = 'status-chip status-chip-warn';
+        el.revStatusChipText.textContent = `${check} Needs Review`;
+      } else {
+        el.revStatusChip.className = 'status-chip status-chip-ready';
+        el.revStatusChipText.textContent = total > 0 ? 'All Verified' : 'Ready';
+      }
+    }
 
     el.chipAllCount.textContent = total;
     el.chipOkCount.textContent = ok;
@@ -2000,7 +2119,7 @@
       el.missingRosterBox.style.display = 'block';
       el.missingRosterCount.textContent = state.missingRosterRolls.length;
       el.missingTagsGrid.innerHTML = state.missingRosterRolls
-        .map(r => `<span class="roster-missing-tag">${r}</span>`)
+        .map(r => `<span class="roster-missing-tag">${escapeHtml(r)}</span>`)
         .join('');
     } else {
       el.missingRosterBox.style.display = 'none';
@@ -2008,6 +2127,22 @@
 
     renderCoAttainmentSummary();
     renderReviewTable();
+  }
+
+  if (el.btnStudentListInfo) {
+    el.btnStudentListInfo.addEventListener('click', () => {
+      if (state.rosterList.length === 0) {
+        showToast('No class roster loaded. Return to New Batch screen to attach a CSV roster.');
+        return;
+      }
+      if (state.missingRosterRolls.length > 0 && el.missingRosterBox && el.missingRosterBody) {
+        el.missingRosterBox.style.display = 'block';
+        el.missingRosterBody.style.display = 'block';
+        el.missingRosterBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        showToast(`All ${state.rosterList.length} roster students matched in this batch!`);
+      }
+    });
   }
 
   function renderCoQuestionMapBar() {
@@ -2057,26 +2192,65 @@
   function renderCoAttainmentSummary(rebuildMapBar = true) {
     if (!el.coAttainmentBody) return;
     state.coConfig = normalizeCoConfig(state.coConfig);
-    if (el.inputCoMaxMarks) state.coConfig.maxMarks = parseFloat(el.inputCoMaxMarks.value) || 14;
-    if (el.inputCoL3Pct) state.coConfig.l3Pct = parseFloat(el.inputCoL3Pct.value) || 65;
-    if (el.inputCoL2Pct) state.coConfig.l2Pct = parseFloat(el.inputCoL2Pct.value) || 50;
+    if (el.inputCoMaxMarks) state.coConfig.maxMarks = parseFloat(el.inputCoMaxMarks.value) || state.coConfig.maxMarks || 14;
+    if (el.inputCoL3Pct) state.coConfig.l3Pct = parseFloat(el.inputCoL3Pct.value) || state.coConfig.l3Pct || 65;
+    if (el.inputCoL2Pct) state.coConfig.l2Pct = parseFloat(el.inputCoL2Pct.value) || state.coConfig.l2Pct || 50;
     if (el.lblCoL3) el.lblCoL3.textContent = state.coConfig.l3Pct;
     if (el.lblCoL2) el.lblCoL2.textContent = state.coConfig.l2Pct;
 
     if (rebuildMapBar) renderCoQuestionMapBar();
 
-    const { coStats } = computeCoAttainment(state.processedSheets, state.rosterDetails, state.coConfig);
+    const { coStats, questions } = computeCoAttainment(state.processedSheets, state.rosterDetails, state.coConfig);
 
-    if (el.coCompactPills) {
-      el.coCompactPills.innerHTML = coStats.map(st =>
-        `<span class="co-compact-pill">${st.co}: <strong>${st.meanAt === null ? '--' : st.meanAt.toFixed(2)}</strong> (${st.avgPct === null ? '--' : st.avgPct.toFixed(0) + '%'})</span>`
-      ).join('');
+    // Update MERN subtitle & overall attainment pill
+    const uniqueT = new Set(questions.map(q => q.maxMarks));
+    const tLabel = uniqueT.size === 1 ? String(questions[0].maxMarks) : `Custom (${questions.map(q => q.maxMarks).join('/')})`;
+    if (el.coSubtitleSummary) {
+      el.coSubtitleSummary.innerHTML =
+        `Target Marks (T): <strong>${escapeHtml(tLabel)}</strong> &bull; Level 3: &gt;${state.coConfig.l3Pct}% &bull; Level 2: &ge;${state.coConfig.l2Pct}% &bull; Level 1: &lt;${state.coConfig.l2Pct}%`;
+    }
+
+    const attemptedCos = coStats.filter(cs => cs.meanAt !== null);
+    const overallMean = attemptedCos.length > 0
+      ? attemptedCos.reduce((acc, cs) => acc + cs.meanAt, 0) / attemptedCos.length
+      : null;
+    if (el.coOverallLevelBadge) {
+      el.coOverallLevelBadge.textContent = overallMean !== null ? `${overallMean.toFixed(2)} / 3.0` : '-- / 3.0';
+    }
+
+    // Always-visible 5 CO Boxes (MERN BatchDetailPage:495-525 layout)
+    if (el.coCardGrid) {
+      el.coCardGrid.innerHTML = coStats.map((st, idx) => {
+        const levelStr = st.meanAt !== null ? st.meanAt.toFixed(2) : '—';
+        const avgObStr = st.avgMarks !== null ? `${st.avgMarks.toFixed(1)} / ${st.maxMarks}` : `— / ${st.maxMarks}`;
+        const avgPctStr = st.avgPct !== null ? `${st.avgPct.toFixed(1)}%` : '—';
+        return `
+          <div class="co-box-card" id="coCard${idx + 1}">
+            <div class="co-box-top">
+              <span class="co-box-code">${st.co}</span>
+              <span class="co-box-q">(${escapeHtml(st.question)})</span>
+            </div>
+            <div class="co-box-level">
+              ${levelStr}${st.meanAt !== null ? '<span class="co-level-denom">/ 3</span>' : ''}
+            </div>
+            <div class="co-box-bottom">
+              <span>Avg: ${avgObStr}</span>
+              <span class="co-box-pct">${avgPctStr}</span>
+            </div>
+            <div class="co-box-counts" title="Students per Attainment Level">
+              <span class="co-badge co-badge-l3">L3:${st.l3}</span>
+              <span class="co-badge co-badge-l2">L2:${st.l2}</span>
+              <span class="co-badge co-badge-l1">L1:${st.l1}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
     }
 
     el.coAttainmentBody.innerHTML = coStats.map(st => `
       <tr>
         <td>${st.co}</td>
-        <td>${st.question}</td>
+        <td>${escapeHtml(st.question)}</td>
         <td class="font-mono">${st.maxMarks}</td>
         <td>${st.attempted}</td>
         <td>${st.avgMarks === null ? '--' : st.avgMarks.toFixed(2)}</td>
@@ -2089,12 +2263,100 @@
     `).join('');
   }
 
+  // MERN CO Settings Modal logic
+  function openCoSettingsModal() {
+    if (!el.coSettingsModal) return;
+    const cfg = normalizeCoConfig(state.coConfig);
+    if (el.modalCoMaxMarks) el.modalCoMaxMarks.value = cfg.maxMarks;
+    if (el.modalCoL3Pct) el.modalCoL3Pct.value = cfg.l3Pct;
+    if (el.modalCoL2Pct) el.modalCoL2Pct.value = cfg.l2Pct;
+    renderModalCoGrid(cfg.questions);
+    el.coSettingsModal.style.display = 'flex';
+  }
+
+  function renderModalCoGrid(questionsList) {
+    if (!el.coModalQuestionsGrid) return;
+    el.coModalQuestionsGrid.innerHTML = (questionsList || []).map((qm, idx) => {
+      const opts = [1, 2, 3, 4, 5].map(c => {
+        const coVal = `CO${c}`;
+        return `<option value="${coVal}" ${qm.co === coVal ? 'selected' : ''}>${coVal}</option>`;
+      }).join('');
+      return `
+        <div class="co-modal-q-row">
+          <strong style="font-size:0.8rem;color:#0f172a;">Q${qm.q}</strong>
+          <select class="co-map-select modal-q-co" data-qidx="${idx}">${opts}</select>
+          <div style="display:flex;align-items:center;gap:4px;font-size:0.7rem;color:#64748b;">
+            <span>T</span>
+            <input type="number" class="form-input mono co-qmax-input modal-q-max" data-qidx="${idx}" value="${qm.maxMarks}" min="1" max="100" step="0.5" />
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function closeCoSettingsModal() {
+    if (el.coSettingsModal) el.coSettingsModal.style.display = 'none';
+  }
+
+  [el.btnOpenCoSettings, el.btnCoCardSettings].forEach(btn => {
+    if (btn) btn.addEventListener('click', openCoSettingsModal);
+  });
+  [el.btnCloseCoSettings, el.btnCancelCoSettings].forEach(btn => {
+    if (btn) btn.addEventListener('click', closeCoSettingsModal);
+  });
+  if (el.modalCoMaxMarks) {
+    el.modalCoMaxMarks.addEventListener('input', () => {
+      const v = parseFloat(el.modalCoMaxMarks.value);
+      if (v > 0 && el.coModalQuestionsGrid) {
+        el.coModalQuestionsGrid.querySelectorAll('.modal-q-max').forEach(inp => { inp.value = v; });
+      }
+    });
+  }
+  if (el.btnResetCoDefaults) {
+    el.btnResetCoDefaults.addEventListener('click', () => {
+      if (el.modalCoMaxMarks) el.modalCoMaxMarks.value = 14;
+      if (el.modalCoL3Pct) el.modalCoL3Pct.value = 65;
+      if (el.modalCoL2Pct) el.modalCoL2Pct.value = 50;
+      renderModalCoGrid(defaultCoQuestions(14));
+    });
+  }
+  if (el.btnApplyCoSettings) {
+    el.btnApplyCoSettings.addEventListener('click', () => {
+      const defT = parseFloat(el.modalCoMaxMarks?.value) || 14;
+      const l3 = parseFloat(el.modalCoL3Pct?.value) || 65;
+      const l2 = parseFloat(el.modalCoL2Pct?.value);
+      const qRows = [];
+      if (el.coModalQuestionsGrid) {
+        const coSelects = el.coModalQuestionsGrid.querySelectorAll('.modal-q-co');
+        const maxInputs = el.coModalQuestionsGrid.querySelectorAll('.modal-q-max');
+        for (let i = 0; i < 5; i++) {
+          qRows.push({
+            q: i + 1,
+            co: coSelects[i] ? coSelects[i].value : `CO${i + 1}`,
+            maxMarks: maxInputs[i] ? (parseFloat(maxInputs[i].value) || defT) : defT,
+          });
+        }
+      }
+      state.coConfig = normalizeCoConfig({
+        maxMarks: defT,
+        l3Pct: l3,
+        l2Pct: Number.isFinite(l2) ? l2 : 50,
+        questions: qRows.length === 5 ? qRows : defaultCoQuestions(defT),
+      });
+      persistCoConfig(state.coConfig);
+      syncCoInputs(state.coConfig);
+      renderCoAttainmentSummary(true);
+      saveCurrentBatchToHistory();
+      closeCoSettingsModal();
+      showToast('CO Attainment parameters updated.');
+    });
+  }
+
   if (el.btnToggleCoTable) {
     el.btnToggleCoTable.addEventListener('click', () => {
       state.coExpanded = !state.coExpanded;
       if (el.coTableWrap) el.coTableWrap.style.display = state.coExpanded ? 'block' : 'none';
-      if (el.coParamsGroup) el.coParamsGroup.style.display = state.coExpanded ? 'flex' : 'none';
-      el.btnToggleCoTable.innerHTML = state.coExpanded ? 'Hide Table &#9652;' : 'Show Table &#9662;';
+      el.btnToggleCoTable.innerHTML = state.coExpanded ? 'Hide Details &#9652;' : 'Details &#9662;';
     });
   }
 
@@ -2252,15 +2514,20 @@
       return ((a.id || 0) - (b.id || 0)) * dir;
     });
 
+    if (el.tableShowingCount) {
+      el.tableShowingCount.textContent = `Showing ${filtered.length} of ${state.processedSheets.length} sheets`;
+    }
+
     if (filtered.length === 0) {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td colspan="12" style="text-align: center; color: var(--neutral-500); padding: 2rem;">No sheets match the selected filter.</td>`;
+      tr.innerHTML = `<td colspan="8" style="text-align: center; color: var(--neutral-500); padding: 2.5rem;">No sheets match the selected filter.</td>`;
       el.reviewTableBody.appendChild(tr);
       return;
     }
 
     filtered.forEach(sheet => {
       const tr = document.createElement('tr');
+      tr.style.cursor = 'pointer';
       const isDuplicate = sheet.review_reasons.includes('DUPLICATE_ENROLMENT');
 
       if (sheet.rescan_recommended) tr.className = 'row-rescan';
@@ -2268,16 +2535,16 @@
 
       const needsInspect = Boolean(sheet.rescan_recommended || (sheet.needs_review && !sheet.is_confirmed));
       const dotCls = needsInspect ? 'review-dot-inspect' : 'review-dot-ok';
-      const dotTitle = needsInspect ? 'Needs inspection' : 'OK / Verified';
+      const dotTitle = needsInspect ? 'Needs inspection' : 'Verified (OK)';
 
-      // Status pill
+      // MERN StatusChip pill
       let statusHtml = '';
       if (sheet.rescan_recommended) {
-        statusHtml = '<span class="badge badge-danger">Rescan</span>';
+        statusHtml = '<span class="status-chip status-chip-danger"><span class="chip-dot"></span><span>Rescan</span></span>';
       } else if (sheet.needs_review && !sheet.is_confirmed) {
-        statusHtml = '<span class="badge badge-warning">Check</span>';
+        statusHtml = '<span class="status-chip status-chip-warn"><span class="chip-dot"></span><span>Check</span></span>';
       } else {
-        statusHtml = '<span class="badge badge-success">OK / Verified</span>';
+        statusHtml = '<span class="status-chip status-chip-ready"><span class="chip-dot"></span><span>Verified</span></span>';
       }
 
       // Plain language reason tags (deduplicated; >= 4 errors collapses to a single summary tag)
@@ -2295,14 +2562,36 @@
 
       const rollKey = String(sheet.final_enrolment || '').trim().toUpperCase();
       const studentName = (sheet.student_name || (state.rosterDetails[rollKey] && state.rosterDetails[rollKey].name) || '').trim();
+      const confBadge = (sheet.enrolment && Number.isFinite(Number(sheet.enrolment.confidence)) && sheet.enrolment.confidence > 0)
+        ? `<span class="text-muted" style="font-size:0.65rem;font-weight:500;">${Math.round(sheet.enrolment.confidence * 100)}% conf</span>`
+        : '';
       const studentSubHtml = studentName
         ? `<div class="roster-student-sub" title="${escapeHtml(studentName)}">${escapeHtml(studentName)}</div>`
-        : '';
+        : confBadge;
 
       const sumBadge = computeSheetSumBadge(sheet);
       const sumBadgeHtml = sumBadge
         ? `<span class="sum-pill ${sumBadge.cls}" title="${escapeHtml(sumBadge.title)}">${escapeHtml(sumBadge.text)}</span>`
         : '';
+
+      const qList = Array.isArray(sheet.q_marks) ? sheet.q_marks : [];
+      const qBoxesHtml = [1, 2, 3, 4, 5].map(qNum => {
+        const qObj = qList.find(qm => (qm.q === qNum || qm.q_number === qNum || qm.question === qNum)) || {};
+        const qFlags = Array.isArray(qObj.flags) ? qObj.flags : [];
+        let flagCls = '';
+        if (qFlags.some(f => f === 'NON_NUMERIC' || f === 'OUT_OF_RANGE' || f === 'POOR_GRID_ALIGNMENT' || f === 'TABLE_DETECTION_FAILED')) {
+          flagCls = 'q-flag-err';
+        } else if (qFlags.length > 0) {
+          flagCls = 'q-flag-warn';
+        }
+        const valStr = (sheet[`q${qNum}`] !== undefined && sheet[`q${qNum}`] !== null) ? sheet[`q${qNum}`] : '';
+        return `
+          <div class="qmark-chip-box ${flagCls}" title="Q${qNum}${qFlags.length ? ' (' + qFlags.join(', ') + ')' : ''}">
+            <span class="qmark-chip-lbl">Q${qNum}</span>
+            <input type="number" step="0.5" min="0" max="70" value="${valStr}" class="qmark-chip-input inline-q-input" data-id="${sheet.id}" data-q="${qNum}" placeholder="—" />
+          </div>
+        `;
+      }).join('');
 
       tr.innerHTML = `
         <td class="font-mono text-muted">${sheet.id}</td>
@@ -2310,40 +2599,34 @@
           <img src="${sheet.thumbUrl}" class="table-thumb" title="Click to inspect" data-id="${sheet.id}" />
         </td>
         <td class="roll-cell ${isDuplicate ? 'roll-duplicate' : ''}">
-          <input type="text" value="${escapeHtml(sheet.final_enrolment)}" class="form-input mono uppercase inline-roll-input" data-id="${sheet.id}" style="width: 145px; padding: 4px 6px;" />
+          <input type="text" value="${escapeHtml(sheet.final_enrolment)}" class="form-input form-input-slate mono uppercase inline-roll-input" data-id="${sheet.id}" style="width: 148px; padding: 4px 7px; font-size:0.84rem;" />
           ${studentSubHtml}
         </td>
-        <td class="qmarks-cell">
-          <input type="number" step="0.5" min="0" max="70" value="${sheet.q1 !== undefined && sheet.q1 !== null ? sheet.q1 : ''}" class="form-input mono inline-q-input" data-id="${sheet.id}" data-q="1" placeholder="-" />
-        </td>
-        <td class="qmarks-cell">
-          <input type="number" step="0.5" min="0" max="70" value="${sheet.q2 !== undefined && sheet.q2 !== null ? sheet.q2 : ''}" class="form-input mono inline-q-input" data-id="${sheet.id}" data-q="2" placeholder="-" />
-        </td>
-        <td class="qmarks-cell">
-          <input type="number" step="0.5" min="0" max="70" value="${sheet.q3 !== undefined && sheet.q3 !== null ? sheet.q3 : ''}" class="form-input mono inline-q-input" data-id="${sheet.id}" data-q="3" placeholder="-" />
-        </td>
-        <td class="qmarks-cell">
-          <input type="number" step="0.5" min="0" max="70" value="${sheet.q4 !== undefined && sheet.q4 !== null ? sheet.q4 : ''}" class="form-input mono inline-q-input" data-id="${sheet.id}" data-q="4" placeholder="-" />
-        </td>
-        <td class="qmarks-cell">
-          <input type="number" step="0.5" min="0" max="70" value="${sheet.q5 !== undefined && sheet.q5 !== null ? sheet.q5 : ''}" class="form-input mono inline-q-input" data-id="${sheet.id}" data-q="5" placeholder="-" />
+        <td style="text-align: center;">
+          <div class="qmarks-inline-grid">${qBoxesHtml}</div>
         </td>
         <td class="marks-cell">
           <div class="marks-cell-wrap">
-            <input type="number" value="${sheet.final_total_marks}" min="0" max="100" step="0.5" class="form-input mono inline-marks-input" data-id="${sheet.id}" style="width: 82px; padding: 4px 6px;" />
+            <input type="number" value="${sheet.final_total_marks}" min="0" max="100" step="0.5" class="form-input form-input-slate mono inline-marks-input" data-id="${sheet.id}" style="width: 82px; padding: 4px 6px; font-size:0.86rem;" />
             ${sumBadgeHtml}
           </div>
         </td>
         <td class="no-print">${statusHtml}</td>
-        <td class="reason-cell">${reasonTags || '<span class="text-muted" style="font-size: 0.8rem;">Clean reading</span>'}</td>
-        <td class="no-print" style="white-space: nowrap;">
-          ${sheet.rescan_recommended ? `<button class="btn btn-warning btn-sm btn-rescan" data-id="${sheet.id}" style="margin-right: 4px;" title="Sheet not recognised. Scan the whole sheet in colour with the scanner.">Rescan</button>` : ''}
-          <button class="btn btn-secondary btn-sm btn-inspect" data-id="${sheet.id}" title="${dotTitle}">
+        <td class="reason-cell">${reasonTags || '<span class="text-muted" style="font-size: 0.78rem;">Clean reading</span>'}</td>
+        <td class="no-print" style="white-space: nowrap; text-align: right;">
+          ${sheet.rescan_recommended ? `<button class="btn btn-warning btn-sm btn-rescan" data-id="${sheet.id}" style="margin-right: 4px;" title="Rescan sheet">Rescan</button>` : ''}
+          <button class="btn btn-indigo-soft btn-sm btn-inspect" data-id="${sheet.id}" title="${dotTitle}">
             <span class="review-dot ${dotCls}"></span>
             Inspect
           </button>
         </td>
       `;
+
+      tr.addEventListener('click', (e) => {
+        if (e.target.closest('input') || e.target.closest('button')) return;
+        const idx = state.processedSheets.findIndex(item => item.id === sheet.id);
+        if (idx !== -1) openInspector(idx);
+      });
 
       el.reviewTableBody.appendChild(tr);
     });
@@ -2819,7 +3102,7 @@
         : 'Save & Finish';
     }
 
-    el.sheetNavIndex.textContent = `${index + 1} of ${state.processedSheets.length}`;
+    el.sheetNavIndex.textContent = `${index + 1} / ${state.processedSheets.length}`;
     el.btnPrevSheet.disabled = index === 0;
     el.btnNextSheet.disabled = index === state.processedSheets.length - 1;
 
@@ -3038,9 +3321,7 @@
       state.rosterList = [];
       state.rosterDetails = {};
       state.coConfig = loadSavedCoConfig();
-      if (el.inputCoMaxMarks) el.inputCoMaxMarks.value = state.coConfig.maxMarks;
-      if (el.inputCoL3Pct) el.inputCoL3Pct.value = state.coConfig.l3Pct;
-      if (el.inputCoL2Pct) el.inputCoL2Pct.value = state.coConfig.l2Pct;
+      syncCoInputs(state.coConfig);
       el.inputSubjectCode.value = '';
       if (el.inputRosterFile) el.inputRosterFile.value = '';
       if (el.rosterStatusLabel) el.rosterStatusLabel.textContent = 'Click to select roster CSV (roll, or roll,name,email)';
@@ -3055,9 +3336,13 @@
   window.addEventListener('keydown', (e) => {
     const inspectorOpen = el.inspectorModal && el.inspectorModal.style.display !== 'none';
     if (!inspectorOpen) {
-      if (e.key === 'Escape' && el.exportConfirmModal && el.exportConfirmModal.style.display !== 'none') {
-        el.exportConfirmModal.style.display = 'none';
-        pendingExportAction = null;
+      if (e.key === 'Escape') {
+        if (el.coSettingsModal && el.coSettingsModal.style.display !== 'none') {
+          closeCoSettingsModal();
+        } else if (el.exportConfirmModal && el.exportConfirmModal.style.display !== 'none') {
+          el.exportConfirmModal.style.display = 'none';
+          pendingExportAction = null;
+        }
       }
       return;
     }
@@ -3100,9 +3385,10 @@
     }
   });
 
-  // Close modal when clicking backdrop
+  // Close modals when clicking backdrop
   window.addEventListener('click', (e) => {
     if (e.target === el.inspectorModal) el.inspectorModal.style.display = 'none';
+    if (e.target === el.coSettingsModal) closeCoSettingsModal();
   });
 
   if (typeof window !== 'undefined') {

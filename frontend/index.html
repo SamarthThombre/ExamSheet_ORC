@@ -3,57 +3,66 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Exam Sheet Verifier — Teacher Assistant</title>
-  <link rel="stylesheet" href="styles.css" />
+  <title>ExamScan Desktop — Exam Marks &amp; CO Verification Portal</title>
+  <link rel="stylesheet" href="styles.css?v=2.2.0" />
 </head>
-<body>
-  <!-- Top Navigation Bar -->
+<body class="bg-slate-50">
+  <!-- Top Navigation Bar (MERN Navbar style) -->
   <header class="navbar no-print">
-    <div class="nav-brand">
-      <div class="brand-logo">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-          <polyline points="14 2 14 8 20 8"></polyline>
-          <line x1="16" y1="13" x2="8" y2="13"></line>
-          <line x1="16" y1="17" x2="8" y2="17"></line>
-          <polyline points="10 9 9 9 8 9"></polyline>
-        </svg>
-      </div>
-      <div class="brand-info">
-        <h1 class="brand-title">Sheet Data Extractor</h1>
-        <span class="brand-subtitle">OCR v2 Teacher Verification Portal</span>
-      </div>
-    </div>
-
-    <div class="nav-controls">
-      <!-- Server Health Status Pill -->
-      <div id="serverStatusBtn" class="status-pill status-checking" title="Local ExamScan OCR Server">
-        <span class="status-dot"></span>
-        <span id="serverStatusText">Checking API...</span>
-        <span id="serverPingMs" class="ping-badge">-- ms</span>
+    <div class="navbar-inner">
+      <div class="nav-brand">
+        <div class="brand-logo" title="ExamScan Local AI Engine">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="16" y1="17" x2="8" y2="17"></line>
+            <polyline points="10 9 9 9 8 9"></polyline>
+          </svg>
+        </div>
+        <div class="brand-info">
+          <div class="brand-name-row">
+            <span class="brand-title-dark">ExamScan</span><span class="brand-title-indigo">Desktop</span>
+            <span class="brand-version-badge font-mono">v2.2.0</span>
+          </div>
+          <span class="brand-subtitle">Offline OCR v2 Teacher Verification Portal</span>
+        </div>
       </div>
 
-      <button id="btnNewBatchNav" class="btn btn-secondary" style="display: none;">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-        New Batch
-      </button>
+      <div class="nav-controls">
+        <div id="serverStatusBtn" class="status-pill status-checking" title="Local ExamScan OCR Server">
+          <span class="status-dot"></span>
+          <span id="serverStatusText">Checking API...</span>
+          <span id="serverPingMs" class="ping-badge">-- ms</span>
+        </div>
+
+        <button id="btnNewBatchNav" class="btn btn-indigo-soft" style="display: none;">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+          New Batch
+        </button>
+      </div>
     </div>
   </header>
 
   <!-- Main Container -->
   <main class="main-container">
-    
+
     <!-- ========================================== -->
     <!-- VIEW 1: NEW BATCH / SETUP                  -->
     <!-- ========================================== -->
     <section id="viewNewBatch" class="view-panel active no-print">
       <div class="home-layout">
-        <!-- Recent Batches History Sidebar -->
+        <!-- Recent Batches History Sidebar (MERN BatchCard style) -->
         <aside class="card recent-sidebar" id="recentBatchesSidebar">
           <div class="recent-sidebar-header">
-            <h3 class="recent-sidebar-title">Recent Batches</h3>
+            <div class="flex-align-gap">
+              <div class="icon-badge-indigo">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+              </div>
+              <h3 class="recent-sidebar-title">Recent Batches</h3>
+            </div>
             <div class="recent-header-actions">
-              <button type="button" id="btnPruneHistory" class="btn-icon-sm btn-prune-history" title="Strip old preview images (>30 days) to free space">Clean</button>
+              <button type="button" id="btnPruneHistory" class="btn-icon-sm btn-prune-history" title="Strip old preview images (&gt;30 days) to reclaim SQLite space">Clean</button>
               <button type="button" id="btnRefreshHistory" class="btn-icon-sm" title="Refresh history">&#8635;</button>
             </div>
           </div>
@@ -65,37 +74,67 @@
           </div>
         </aside>
 
-        <!-- Main New Batch Setup -->
+        <!-- Main New Batch Setup (MERN NewBatchPage style) -->
         <div class="home-main">
-          <div class="panel-header">
-            <h2>Start New Grading Batch</h2>
-            <p class="text-muted">Enter exam information, upload student answer cover sheets, and let OCR read roll numbers and total marks.</p>
+          <div class="panel-header-card">
+            <div class="icon-badge-indigo-lg">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+            </div>
+            <div>
+              <h2>Create New Evaluation Batch</h2>
+              <p class="text-muted">Set up exam details, configure CO attainment settings, and upload cover sheet scans or PDFs.</p>
+            </div>
           </div>
 
           <div class="form-grid">
             <!-- Exam Details Card -->
             <div class="card">
-              <h3 class="card-title">1. Exam Information</h3>
+              <h3 class="card-title">1. Exam &amp; CO Information</h3>
               <div class="form-group">
-                <label for="inputExamName">Exam Name / Title</label>
-                <input type="text" id="inputExamName" placeholder="e.g. Mid-Term Examination 2026" value="Mid-Term Exam 2026" class="form-input" />
+                <label class="label-caps" for="inputExamName">Exam Name</label>
+                <input type="text" id="inputExamName" placeholder="e.g. Midterm Evaluation 2026" value="Mid-Term Exam 2026" class="form-input form-input-slate" />
               </div>
 
               <div class="form-group">
-                <label for="inputSubjectCode">Subject Code <span class="required">*</span></label>
-                <input type="text" id="inputSubjectCode" placeholder="e.g. CS101, EC204, or CT10718" class="form-input mono uppercase" required />
-                <span class="field-hint">Declared once per batch to detect subject misfiling.</span>
+                <label class="label-caps" for="inputSubjectCode">Subject Code <span class="required">*</span></label>
+                <input type="text" id="inputSubjectCode" placeholder="e.g. CT10718 or CS101" class="form-input form-input-slate mono uppercase" required />
+                <span class="field-hint">Used by OCR to verify sheet headers and flag subject misfiling.</span>
               </div>
 
-              <div class="form-group">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
-                  <label style="margin-bottom:0;">Class Roster (Optional CSV)</label>
-                  <button type="button" id="btnDownloadSampleRoster" class="link-btn" style="font-size:0.76rem;">Sample CSV</button>
+              <!-- CO Attainment Configuration Preview (matches MERN NewBatchPage) -->
+              <div class="co-setup-box">
+                <div class="co-setup-header">
+                  <span class="co-setup-title">Course Outcome (CO) Settings</span>
+                  <span class="co-formula-pill font-mono">% = (OB / T) &times; 100</span>
+                </div>
+                <div class="co-setup-grid">
+                  <div>
+                    <label class="co-setup-lbl" for="inputNewCoMaxMarks">Target Marks (T)</label>
+                    <input type="number" id="inputNewCoMaxMarks" class="form-input co-setup-input mono" value="14" min="1" max="100" step="0.5" />
+                    <span class="co-setup-hint">Default: 14 marks</span>
+                  </div>
+                  <div>
+                    <label class="co-setup-lbl" for="inputNewCoL3Pct">High Threshold (%)</label>
+                    <input type="number" id="inputNewCoL3Pct" class="form-input co-setup-input mono" value="65" min="1" max="100" step="1" />
+                    <span class="co-setup-hint" id="lblNewCoL3Hint">Lvl 3 if &gt; 65%</span>
+                  </div>
+                  <div>
+                    <label class="co-setup-lbl" for="inputNewCoL2Pct">Mid Threshold (%)</label>
+                    <input type="number" id="inputNewCoL2Pct" class="form-input co-setup-input mono" value="50" min="0" max="100" step="1" />
+                    <span class="co-setup-hint" id="lblNewCoL2Hint">Lvl 2 if &ge; 50%, else 1</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-group mt-3">
+                <div class="roster-lbl-row">
+                  <label class="label-caps" style="margin-bottom:0;">Class Roster (Optional CSV)</label>
+                  <button type="button" id="btnDownloadSampleRoster" class="link-btn" style="font-size:0.75rem;">Download Sample CSV</button>
                 </div>
                 <div class="file-upload-box" id="rosterDropArea">
                   <input type="file" id="inputRosterFile" accept=".csv,.txt" class="file-input-hidden" />
                   <div class="upload-content">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
                     <div id="rosterStatusLabel">Click to select roster CSV (roll, or roll,name,email)</div>
                   </div>
                 </div>
@@ -108,20 +147,20 @@
 
             <!-- Sheet Upload Card -->
             <div class="card">
-              <h3 class="card-title">2. Select Cover Sheet Images or PDF</h3>
+              <h3 class="card-title">2. Upload Answer Cover Sheets</h3>
               <div class="drop-zone" id="sheetsDropZone">
                 <input type="file" id="inputSheetFiles" accept="image/png,image/jpeg,image/webp,.pdf,application/pdf" multiple class="file-input-hidden" />
                 <div class="drop-zone-icon">
-                  <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                    <circle cx="8.5" cy="8.5" r="1.5"></circle>
-                    <polyline points="21 15 16 10 5 21"></polyline>
+                  <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="17 8 12 3 7 8"></polyline>
+                    <line x1="12" y1="3" x2="12" y2="15"></line>
                   </svg>
                 </div>
-                <p class="drop-zone-title">Drag & drop cover sheets here</p>
+                <p class="drop-zone-title">Drag &amp; drop cover sheets or PDF bundle</p>
                 <p class="drop-zone-subtitle">or <button type="button" class="link-btn" id="btnBrowseSheets">browse files from computer</button></p>
-                <p class="drop-zone-note" style="color: #2563eb; font-weight: 600; margin-top: 8px;">Upload a full-sheet colour image or multi-page scanned PDF.</p>
-                <p class="drop-zone-hint">Supports PNG, JPG, JPEG, WEBP, and multi-page PDF bundles (format A &amp; B)</p>
+                <p class="drop-zone-note">Upload full-sheet colour scans or multi-page ADF PDFs</p>
+                <p class="drop-zone-hint">Supports PNG, JPG, JPEG, WEBP, and PDF (Format A &amp; B)</p>
               </div>
 
               <div id="stagedFilesContainer" class="staged-files-list" style="display: none;">
@@ -136,7 +175,7 @@
 
           <div class="action-bar">
             <button id="btnStartProcessing" class="btn btn-primary btn-lg" disabled>
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
               Start Processing Batch (<span id="btnSheetCount">0</span> Sheets)
             </button>
           </div>
@@ -150,10 +189,9 @@
     <section id="viewProcessing" class="view-panel no-print">
       <div class="panel-header">
         <h2>Processing Cover Sheets</h2>
-        <p class="text-muted">The FastAPI OCR v2 engine is detecting combs, reading roll numbers, and extracting total marks.</p>
+        <p class="text-muted">Running offline ONNX v2 extraction (comb alignment, enrolment, Q1–Q5 marks, and grand total).</p>
       </div>
 
-      <!-- Live Overall Progress -->
       <div class="card progress-card">
         <div class="progress-info">
           <div>
@@ -168,135 +206,157 @@
         </div>
       </div>
 
-      <!-- Live Cards Grid -->
       <div class="sheet-queue-grid" id="queueGrid"></div>
 
       <div class="action-bar">
         <button id="btnCancelProcessing" class="btn btn-secondary">Stop Processing</button>
         <button id="btnProceedToReview" class="btn btn-primary btn-lg" style="display: none;">
-          Proceed to Review
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
+          Proceed to Batch Review
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
         </button>
       </div>
     </section>
 
     <!-- ========================================== -->
-    <!-- VIEW 3: BATCH REVIEW & EXPORT              -->
+    <!-- VIEW 3: BATCH REVIEW & CO ATTAINMENT       -->
     <!-- ========================================== -->
     <section id="viewReview" class="view-panel">
-      <!-- Printable Header (Visible only when printing) -->
-      <div class="print-header only-print">
-        <h2 id="printExamTitle">Exam Cover Sheet Report</h2>
-        <div class="print-meta">
-          <span><strong>Subject Code:</strong> <span id="printSubjectCode">--</span></span>
-          <span><strong>Export Date:</strong> <span id="printDate">--</span></span>
-          <span><strong>Total Records:</strong> <span id="printTotalCount">0</span></span>
-        </div>
-      </div>
-
-      <!-- Teacher Summary Banner -->
-      <div class="review-header no-print">
+      <!-- MERN Batch Header Card -->
+      <div class="review-header-card no-print">
         <div class="review-title-group">
           <div class="badge-row">
-            <span class="badge badge-primary font-mono" id="revSubjectBadge">SUBJ: --</span>
-            <span class="badge badge-neutral" id="revExamBadge">EXAM: --</span>
+            <span class="badge badge-indigo font-mono" id="revSubjectBadge">SUBJ: --</span>
+            <span class="status-chip status-chip-ready" id="revStatusChip">
+              <span class="chip-dot"></span>
+              <span id="revStatusChipText">Ready</span>
+            </span>
           </div>
-          <h2 class="mt-1">Batch Review & Verification</h2>
+          <h2 class="review-exam-title" id="revExamTitle">Exam Evaluation Batch</h2>
+          <p class="review-meta-sub">
+            <span id="revExamBadge">EXAM: --</span> &bull; Offline Desktop Mode &bull; Double-check flagged sheets before export
+          </p>
         </div>
 
         <div class="export-actions">
-          <button id="btnExportCsv" class="btn btn-secondary">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-            Export CSV
+          <button type="button" id="btnOpenCoSettings" class="btn btn-slate-outline" title="Configure CO Target Marks, Thresholds &amp; Q1–Q5 CO Mapping">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+            CO Settings
           </button>
-          <button id="btnExportCoXlsx" class="btn btn-secondary">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>
-            Export CO Report (.xlsx)
+
+          <button type="button" id="btnStudentListInfo" class="btn btn-slate-outline" title="View class roster &amp; missing answer sheets">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+            Student List
+            <span class="btn-count-pill" id="revRosterCountPill">0</span>
+          </button>
+
+          <button id="btnExportCoXlsx" class="btn btn-emerald-soft" title="Export two-sheet CO Attainment Excel workbook">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>
+            Export CO Report
+          </button>
+
+          <button id="btnExportCsv" class="btn btn-slate-outline" title="Export clean 9-column marks CSV">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            Export CSV
           </button>
         </div>
       </div>
 
       <!-- Diagnostic Alerts (Consensus / Duplicates / Roster) -->
-      <div class="alert-container no-print" id="alertContainer">
-        <!-- Dynamically injected warning banners -->
-      </div>
+      <div class="alert-container no-print" id="alertContainer"></div>
 
-      <!-- Quick Count Metric Cards -->
-      <div class="metric-cards no-print">
+      <!-- MERN 6-Card Aggregate Metrics Grid -->
+      <div class="metric-cards-6 no-print">
         <button class="metric-card active" data-filter="ALL">
-          <div class="metric-num" id="countTotal">0</div>
-          <div class="metric-label">Total Sheets</div>
+          <span class="metric-label text-slate">Total Sheets</span>
+          <span class="metric-num text-slate-900" id="countTotal">0</span>
         </button>
-        <button class="metric-card metric-ok" data-filter="OK">
-          <div class="metric-num" id="countOk">0</div>
-          <div class="metric-label">Clean (OK)</div>
+        <button class="metric-card" data-filter="OK">
+          <span class="metric-label text-emerald">Verified (OK)</span>
+          <span class="metric-num text-emerald" id="countOk">0</span>
         </button>
-        <button class="metric-card metric-check" data-filter="CHECK">
-          <div class="metric-num" id="countCheck">0</div>
-          <div class="metric-label">Needs Review</div>
+        <button class="metric-card" data-filter="CHECK">
+          <span class="metric-label text-amber">Needs Review</span>
+          <span class="metric-num text-amber" id="countCheck">0</span>
         </button>
-        <button class="metric-card metric-rescan" data-filter="RESCAN">
-          <div class="metric-num" id="countRescan">0</div>
-          <div class="metric-label">Rescan Recommended</div>
+        <button class="metric-card" data-filter="RESCAN">
+          <span class="metric-label text-orange">Rescan Required</span>
+          <span class="metric-num text-orange" id="countRescan">0</span>
         </button>
-      </div>
-
-      <!-- Filter bar -->
-      <div class="filter-bar no-print">
-        <div class="filter-chips">
-          <button class="chip-btn active" data-filter="ALL">All Sheets (<span id="chipAllCount">0</span>)</button>
-          <button class="chip-btn" data-filter="CHECK">Needs Review (<span id="chipCheckCount">0</span>)</button>
-          <button class="chip-btn" data-filter="RESCAN">Rescan Recommended (<span id="chipRescanCount">0</span>)</button>
-          <button class="chip-btn" data-filter="OK">Clean / Verified (<span id="chipOkCount">0</span>)</button>
+        <div class="metric-card metric-static">
+          <span class="metric-label text-indigo">Average Total</span>
+          <span class="metric-num text-indigo" id="countAvgTotal">--</span>
         </div>
-
-        <div class="search-box">
-          <input type="text" id="inputSearchRoll" placeholder="Search roll number..." class="search-input mono" />
+        <div class="metric-card metric-static">
+          <span class="metric-label text-purple">Avg OCR Conf</span>
+          <span class="metric-num text-purple" id="countAvgConf">--%</span>
         </div>
       </div>
 
-      <!-- Missing Roster Collapsible Box (Optional) -->
+      <!-- Missing Roster Collapsible Box -->
       <div id="missingRosterBox" class="missing-roster-card no-print" style="display: none;">
         <div class="missing-roster-header" id="missingRosterToggle">
           <div class="flex-align-gap">
             <span class="badge badge-warning font-mono" id="missingRosterCount">0</span>
             <span class="font-medium">Students missing from this batch (Present on Roster but no sheet read)</span>
           </div>
-          <span class="toggle-arrow">▼</span>
+          <span class="toggle-arrow">&#9660;</span>
         </div>
         <div class="missing-roster-body" id="missingRosterBody" style="display: none;">
           <div class="missing-tags-grid" id="missingTagsGrid"></div>
         </div>
       </div>
 
-      <!-- Compact Collapsible CO Attainment Summary Bar -->
-      <div id="coAttainmentCard" class="co-attainment-card co-compact">
-        <div class="co-header">
-          <div class="co-summary-left">
-            <h3 class="co-title">CO Attainment</h3>
-            <div id="coCompactPills" class="co-compact-pills"></div>
-          </div>
-          <div class="co-controls no-print">
-            <div id="coParamsGroup" class="co-params-group" style="display: none;">
-              <label class="co-param">
-                <span>T</span>
-                <input type="number" id="inputCoMaxMarks" class="form-input mono co-param-input" value="14" min="1" max="100" step="0.5" />
-              </label>
-              <label class="co-param">
-                <span>L3 (&gt;%)</span>
-                <input type="number" id="inputCoL3Pct" class="form-input mono co-param-input" value="65" min="1" max="100" step="1" />
-              </label>
-              <label class="co-param">
-                <span>L2 (&ge;%)</span>
-                <input type="number" id="inputCoL2Pct" class="form-input mono co-param-input" value="50" min="0" max="100" step="1" />
-              </label>
+      <!-- Course Outcome (CO) Attainment Summary Widget (Always-Visible 5 CO Boxes + Expandable Detail Table) -->
+      <div id="coAttainmentCard" class="co-widget-card">
+        <div class="co-widget-header">
+          <div class="co-widget-title-wrap">
+            <div class="co-award-icon">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="7"></circle><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"></polyline></svg>
             </div>
-            <button type="button" id="btnToggleCoTable" class="btn btn-secondary btn-sm">Show Table &#9662;</button>
+            <div>
+              <div class="co-title-row">
+                <h3 class="co-title">Course Outcome (CO) Attainment</h3>
+                <span class="co-accred-badge">Accreditation Metrics</span>
+              </div>
+              <p class="co-subtitle" id="coSubtitleSummary">
+                Target Marks (T): <strong>14</strong> &bull; Level 3: &gt;65% &bull; Level 2: &ge;50% &bull; Level 1: &lt;50%
+              </p>
+            </div>
+          </div>
+
+          <div class="co-controls no-print">
+            <span class="co-overall-label">Class Attainment Level:</span>
+            <span class="co-overall-pill font-mono" id="coOverallLevelBadge">-- / 3.0</span>
+            <button type="button" id="btnCoCardSettings" class="btn-icon-sm" title="Configure CO Parameters &amp; Question Mapping">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+            </button>
+            <button type="button" id="btnToggleCoTable" class="btn btn-slate-outline btn-sm">Details &#9662;</button>
           </div>
         </div>
+
+        <!-- Always-Visible 5 CO Column Level Cards -->
+        <div id="coCardGrid" class="co-boxes-grid">
+          <!-- Populated dynamically with CO1..CO5 boxes -->
+        </div>
+
+        <!-- Expandable Detailed Breakdown & Inline Quick Edits -->
         <div id="coTableWrap" class="co-table-wrap" style="display: none;">
+          <div id="coParamsGroup" class="co-params-bar no-print">
+            <label class="co-param">
+              <span>Default T</span>
+              <input type="number" id="inputCoMaxMarks" class="form-input mono co-param-input" value="14" min="1" max="100" step="0.5" />
+            </label>
+            <label class="co-param">
+              <span>L3 (&gt;%)</span>
+              <input type="number" id="inputCoL3Pct" class="form-input mono co-param-input" value="65" min="1" max="100" step="1" />
+            </label>
+            <label class="co-param">
+              <span>L2 (&ge;%)</span>
+              <input type="number" id="inputCoL2Pct" class="form-input mono co-param-input" value="50" min="0" max="100" step="1" />
+            </label>
+          </div>
           <div class="co-question-map-bar no-print" id="coQuestionMapBar">
-            <!-- Populated dynamically: per-question CO target & Max Marks (T1..T5) -->
+            <!-- Populated dynamically: Q1..Q5 -> CO1..CO5 & T1..T5 -->
           </div>
           <table class="co-table">
             <thead>
@@ -313,40 +373,96 @@
                 <th>L1</th>
               </tr>
             </thead>
-            <tbody id="coAttainmentBody">
-              <!-- Populated dynamically -->
-            </tbody>
+            <tbody id="coAttainmentBody"></tbody>
           </table>
         </div>
       </div>
 
-      <!-- Main Review Table -->
+      <!-- Main Review Table Container (MERN SheetTable style) -->
       <div class="table-container">
-        <table class="review-table">
-          <thead>
-            <tr>
-              <th style="width: 45px;" class="sortable-th" data-sort="id"># <span class="sort-indicator"></span></th>
-              <th style="width: 70px;" class="no-print">Thumb</th>
-              <th style="min-width: 170px;" class="sortable-th" data-sort="roll">Roll / Enrolment <span class="sort-indicator"></span></th>
-              <th style="width: 65px; text-align: center;">Q1</th>
-              <th style="width: 65px; text-align: center;">Q2</th>
-              <th style="width: 65px; text-align: center;">Q3</th>
-              <th style="width: 65px; text-align: center;">Q4</th>
-              <th style="width: 65px; text-align: center;">Q5</th>
-              <th style="min-width: 110px;" class="sortable-th" data-sort="marks">Total Marks <span class="sort-indicator"></span></th>
-              <th class="no-print sortable-th" style="width: 105px;" data-sort="status">Status <span class="sort-indicator"></span></th>
-              <th>Teacher Notes / Reason</th>
-              <th style="width: 110px;" class="no-print">Action</th>
-            </tr>
-          </thead>
-          <tbody id="reviewTableBody">
-            <!-- Dynamically populated rows -->
-          </tbody>
-        </table>
+        <div class="table-toolbar no-print">
+          <div class="filter-chips">
+            <button class="chip-btn active" data-filter="ALL">All (<span id="chipAllCount">0</span>)</button>
+            <button class="chip-btn" data-filter="OK">Verified (<span id="chipOkCount">0</span>)</button>
+            <button class="chip-btn" data-filter="CHECK">Needs Review (<span id="chipCheckCount">0</span>)</button>
+            <button class="chip-btn" data-filter="RESCAN">Rescan (<span id="chipRescanCount">0</span>)</button>
+          </div>
+
+          <div class="table-toolbar-right">
+            <div class="search-box">
+              <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+              <input type="text" id="inputSearchRoll" placeholder="Search roll no. or student name..." class="search-input mono" />
+            </div>
+            <span class="table-showing-text" id="tableShowingCount">Showing 0 sheets</span>
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="review-table">
+            <thead>
+              <tr>
+                <th style="width: 45px;" class="sortable-th" data-sort="id"># <span class="sort-indicator"></span></th>
+                <th style="width: 64px;" class="no-print">Thumb</th>
+                <th style="min-width: 175px;" class="sortable-th" data-sort="roll">Enrolment / Student <span class="sort-indicator"></span></th>
+                <th style="min-width: 325px; text-align: center;">Q1 – Q5 Breakdown</th>
+                <th style="min-width: 112px;" class="sortable-th" data-sort="marks">Total &amp; Sum <span class="sort-indicator"></span></th>
+                <th class="no-print sortable-th" style="width: 112px;" data-sort="status">Status <span class="sort-indicator"></span></th>
+                <th>Diagnostics / Notes</th>
+                <th style="width: 120px; text-align: right;" class="no-print">Action</th>
+              </tr>
+            </thead>
+            <tbody id="reviewTableBody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
   </main>
+
+  <!-- ========================================== -->
+  <!-- MODAL: CO ATTAINMENT SETTINGS (MERN STYLE) -->
+  <!-- ========================================== -->
+  <div id="coSettingsModal" class="modal-overlay no-print" style="display: none;">
+    <div class="modal-dialog modal-dialog-md">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <h3>CO Attainment Parameters</h3>
+          <span class="text-muted" style="font-size: 0.78rem;">Configure Max Marks (T), Thresholds, and Question &rarr; CO mapping</span>
+        </div>
+        <button class="btn-close" id="btnCloseCoSettings">&times;</button>
+      </div>
+      <div class="modal-body" style="display:block; padding:1.25rem; overflow-y:auto;">
+        <div class="co-modal-grid">
+          <div class="form-group">
+            <label class="label-caps" for="modalCoMaxMarks">Default Max Marks (T)</label>
+            <input type="number" id="modalCoMaxMarks" class="form-input form-input-slate mono" min="1" max="100" step="0.5" value="14" />
+            <span class="field-hint">Applies to all questions or set individually below</span>
+          </div>
+          <div class="form-group">
+            <label class="label-caps" for="modalCoL3Pct">Level 3 Threshold (&gt;%)</label>
+            <input type="number" id="modalCoL3Pct" class="form-input form-input-slate mono" min="1" max="100" step="1" value="65" />
+            <span class="field-hint">Default: &gt; 65% yields Attainment Level 3</span>
+          </div>
+          <div class="form-group">
+            <label class="label-caps" for="modalCoL2Pct">Level 2 Threshold (&ge;%)</label>
+            <input type="number" id="modalCoL2Pct" class="form-input form-input-slate mono" min="0" max="100" step="1" value="50" />
+            <span class="field-hint">Default: &ge; 50% yields Level 2; below yields Level 1</span>
+          </div>
+        </div>
+        <div class="co-modal-map-section">
+          <div class="flex-between mb-2">
+            <label class="label-caps" style="margin-bottom:0;">Question to Course Outcome &amp; Per-Q Max Marks</label>
+            <button type="button" id="btnResetCoDefaults" class="link-btn" style="font-size:0.75rem;">Reset 1:1 Defaults</button>
+          </div>
+          <div id="coModalQuestionsGrid" class="co-modal-q-grid"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btnCancelCoSettings" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="btnApplyCoSettings" class="btn btn-primary">Save &amp; Recompute Attainment</button>
+      </div>
+    </div>
+  </div>
 
   <!-- ========================================== -->
   <!-- MODAL: SHEET INSPECTOR & INLINE EDITOR     -->
@@ -354,23 +470,30 @@
   <div id="inspectorModal" class="modal-overlay no-print" style="display: none;">
     <div class="modal-dialog inspector-modal-dialog">
       <div class="modal-header">
-        <div class="modal-title-group">
-          <h3 id="inspectorTitle">Sheet Inspector</h3>
-          <span class="text-muted font-mono" id="inspectorFilename">page_000001.png</span>
+        <div class="modal-title-group-inline">
+          <span class="inspector-sheet-pill font-mono" id="inspectorTitle">Sheet #1</span>
+          <span class="text-muted font-mono" id="inspectorFilename" style="font-size:0.8rem;">page_000001.png</span>
         </div>
-        <button class="btn-close" id="btnCloseInspector">&times;</button>
+        <div class="inspector-header-right">
+          <div class="nav-stepper">
+            <button id="btnPrevSheet" class="btn-stepper" title="Previous Sheet (Alt + Left)">&lsaquo;</button>
+            <span id="sheetNavIndex" class="font-mono stepper-count">1 / 10</span>
+            <button id="btnNextSheet" class="btn-stepper" title="Next Sheet (Alt + Right)">&rsaquo;</button>
+          </div>
+          <button class="btn-close" id="btnCloseInspector" title="Close (Esc)">&times;</button>
+        </div>
       </div>
 
       <div class="modal-body inspector-body">
         <!-- Left: Image Viewer with Overlays & Zoom -->
         <div class="inspector-viewer">
           <div class="zoom-toolbar">
-            <span class="zoom-toolbar-title">Sheet Preview</span>
+            <span class="zoom-toolbar-title">Physical Exam Sheet Scan</span>
             <div class="zoom-controls">
-              <button type="button" id="btnZoomOut" class="btn btn-secondary btn-sm" title="Zoom out">&minus;</button>
+              <button type="button" id="btnZoomOut" class="btn btn-secondary btn-sm" title="Zoom out (-)">&minus;</button>
               <span id="zoomLevelLabel" class="font-mono zoom-level-badge">100%</span>
-              <button type="button" id="btnZoomIn" class="btn btn-secondary btn-sm" title="Zoom in">+</button>
-              <button type="button" id="btnZoomReset" class="btn btn-secondary btn-sm" title="Fit to view">Fit</button>
+              <button type="button" id="btnZoomIn" class="btn btn-secondary btn-sm" title="Zoom in (+)">+</button>
+              <button type="button" id="btnZoomReset" class="btn btn-secondary btn-sm" title="Fit to view (0)">Fit</button>
             </div>
           </div>
           <div class="image-wrapper" id="imageWrapper">
@@ -380,26 +503,24 @@
             </div>
           </div>
           <div class="image-viewer-hint">
-            <span>Scroll wheel or use + / &minus; to zoom &bull; Drag to pan when zoomed</span>
+            <span>Scroll wheel or + / &minus; to zoom &bull; Drag to pan &bull; Click any input to highlight region</span>
           </div>
         </div>
 
         <!-- Right: Field Review & Correction Form -->
         <div class="inspector-form">
           <div class="inspector-section">
-            <h4 class="inspector-section-title">Diagnostics & Reasons</h4>
-            <div id="inspectorReasonsList" class="reasons-container">
-              <!-- Reason badges -->
-            </div>
+            <h4 class="inspector-section-title">Diagnostics &amp; Reasons</h4>
+            <div id="inspectorReasonsList" class="reasons-container"></div>
           </div>
 
           <div class="inspector-section">
-            <h4 class="inspector-section-title">Verification & Corrections</h4>
+            <h4 class="inspector-section-title">Verification &amp; Corrections</h4>
 
             <div class="field-edit-group">
               <label for="editEnrolment">Enrolment / Roll Number</label>
               <div class="input-with-raw">
-                <input type="text" id="editEnrolment" class="form-input mono uppercase" />
+                <input type="text" id="editEnrolment" class="form-input form-input-slate mono uppercase" />
                 <div class="raw-value-hint">Raw OCR: <span id="rawEnrolmentText" class="font-mono">--</span> (<span id="confEnrolment">--%</span> conf)</div>
               </div>
             </div>
@@ -407,7 +528,7 @@
             <div class="field-edit-group mt-3">
               <label for="editTotalMarks">Total Marks</label>
               <div class="input-with-raw">
-                <input type="number" id="editTotalMarks" class="form-input mono" min="0" max="100" step="0.5" />
+                <input type="number" id="editTotalMarks" class="form-input form-input-slate mono" min="0" max="100" step="0.5" />
                 <div class="raw-value-hint">Raw OCR: <span id="rawMarksText" class="font-mono">--</span></div>
                 <div id="totalMarksSuggestion" class="suggestion-row" style="display: none;"></div>
               </div>
@@ -451,7 +572,7 @@
 
             <div class="field-edit-group mt-3">
               <label>Detected Format</label>
-              <span id="inspectorFormatBadge" class="badge badge-neutral font-mono">Format A</span>
+              <span id="inspectorFormatBadge" class="badge badge-indigo font-mono">Format A</span>
             </div>
           </div>
 
@@ -461,12 +582,7 @@
               <button id="btnSaveInspector" class="btn btn-secondary" title="Save and step to next sheet">Save &amp; Next</button>
               <button id="btnDeleteSheetInspector" type="button" class="btn btn-danger-outline" title="Remove this sheet from the batch">Delete</button>
             </div>
-            <div class="nav-prev-next mt-2">
-              <button id="btnPrevSheet" class="btn btn-secondary btn-sm">&larr; Previous (Alt+&larr;)</button>
-              <span id="sheetNavIndex" class="font-mono text-muted text-sm">1 of 10</span>
-              <button id="btnNextSheet" class="btn btn-secondary btn-sm">Next (Alt+&rarr;) &rarr;</button>
-            </div>
-            <div class="shortcut-hint-line">Shortcuts: Ctrl+Enter Save &amp; Next Flagged &bull; Alt+&larr;/&rarr; Prev/Next &bull; +/-/0 Zoom &bull; Esc Close</div>
+            <div class="shortcut-hint-line">Ctrl+Enter Save &amp; Next Flagged &bull; Alt+&larr;/&rarr; Prev/Next &bull; +/-/0 Zoom &bull; Esc Close</div>
           </div>
         </div>
       </div>
@@ -474,29 +590,27 @@
   </div>
 
   <!-- ========================================== -->
-  <!-- MODAL: EXPORT CONFIRMATION                 -->
+  <!-- MODAL: EXPORT UNREVIEWED WARNING           -->
   <!-- ========================================== -->
   <div id="exportConfirmModal" class="modal-overlay no-print" style="display: none;">
-    <div class="modal-dialog">
+    <div class="modal-dialog modal-dialog-sm">
       <div class="modal-header">
-        <h3>Unreviewed Sheets Warning</h3>
+        <h3>Review Incomplete Sheets</h3>
         <button class="btn-close" id="btnCloseExportConfirm">&times;</button>
       </div>
-      <div class="modal-body">
-        <p id="exportConfirmMessage" style="font-size: 1rem; color: var(--neutral-800); margin-bottom: 0.5rem;"></p>
-        <p class="text-muted" style="font-size: 0.85rem;">Sheets marked with Check or Rescan have not been manually verified. You can review them now or export the batch anyway.</p>
+      <div class="modal-body" style="display:block; padding:1.25rem;">
+        <p id="exportConfirmMessage" class="text-muted">Some sheets still need checking. Export anyway?</p>
       </div>
-      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 0.75rem; padding: 1rem 1.25rem; border-top: 1px solid var(--neutral-200);">
-        <button id="btnReviewFirst" class="btn btn-secondary">Review first</button>
-        <button id="btnExportAnyway" class="btn btn-primary">Export anyway</button>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnReviewFirst">Review Flagged First</button>
+        <button class="btn btn-primary" id="btnExportAnyway">Export Anyway</button>
       </div>
     </div>
   </div>
 
-  <!-- Toast Notification Container -->
+  <!-- Notification Toast Container -->
   <div id="toastContainer" class="toast-container no-print"></div>
 
-  <!-- Main JavaScript App -->
-  <script src="app.js"></script>
+  <script src="app.js?v=2.2.0"></script>
 </body>
 </html>

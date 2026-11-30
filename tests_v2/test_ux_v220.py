@@ -240,3 +240,25 @@ def test_win_tray_and_launcher_stdio():
         assert "stdio-check-ok" in log_file.read_text(encoding="utf-8")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_frontend_mern_co_boxes_and_layout():
+    html = (PROJECT_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    css = (PROJECT_ROOT / "frontend" / "styles.css").read_text(encoding="utf-8")
+    for marker in [
+        'href="styles.css?v=2.2.0"',
+        'src="app.js?v=2.2.0"',
+        "coCardGrid",
+        "coOverallLevelBadge",
+        "coSettingsModal",
+        "btnOpenCoSettings",
+        "btnStudentListInfo",
+        "countAvgTotal",
+        "countAvgConf",
+        "inputNewCoMaxMarks",
+        "coModalQuestionsGrid",
+    ]:
+        assert marker in html, f"frontend/index.html missing MERN UI element: {marker}"
+
+    for css_cls in [".co-boxes-grid", ".co-box-card", ".metric-cards-6", ".qmarks-inline-grid", ".status-chip"]:
+        assert css_cls in css, f"frontend/styles.css missing MERN style: {css_cls}"
