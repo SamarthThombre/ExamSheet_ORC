@@ -37,6 +37,8 @@ NIM_DELETE = 0x00000002
 NIF_MESSAGE = 0x00000001
 NIF_ICON = 0x00000002
 NIF_TIP = 0x00000004
+NIF_INFO = 0x00000010
+NIIF_INFO = 0x00000001
 
 IMAGE_ICON = 1
 LR_LOADFROMFILE = 0x00000010
@@ -56,6 +58,8 @@ CMD_OPEN_PORTAL = 1001
 CMD_SERVER_STATUS = 1002
 CMD_VIEW_LOG = 1003
 CMD_STOP_SERVER = 1004
+CMD_CHECK_UPDATES = 1005
+CMD_INSTALL_UPDATE = 1006
 
 
 if sys_is_win:
@@ -147,6 +151,9 @@ class WindowsTrayApp:
         log_path: Optional[Path],
         status_fn: Callable[[], str],
         on_stop: Callable[[], None],
+        on_check_updates: Optional[Callable[[], None]] = None,
+        on_install_update: Optional[Callable[[], None]] = None,
+        update_label_fn: Optional[Callable[[], Optional[str]]] = None,
     ):
         self.ui_url = ui_url
         self.port = port
@@ -154,11 +161,26 @@ class WindowsTrayApp:
         self.log_path = log_path
         self.status_fn = status_fn
         self.on_stop = on_stop
+        self.on_check_updates = on_check_updates
+        self.on_install_update = on_install_update
+        self.update_label_fn = update_label_fn
         self._hwnd: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
         self._nid = None
         self._wndproc_ref = None
         self._stopped = threading.Event()
+
+    def show_balloon(self, title: str, message: str) -> None:
+        if not sys_is_win or self._nid is None:
+            return
+        try:
+            self._nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO
+            self._nid.szInfoTitle = title[:63]
+            self._nid.szInfo = message[:255]
+            self._nid.dwInfoFlags = NIIF_INFO
+            shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(self._nid))
+        except Exception:
+            pass
 
     def start(self) -> bool:
         if not sys_is_win:
@@ -193,6 +215,11 @@ class WindowsTrayApp:
             user32.AppendMenuW(menu, MF_STRING, CMD_SERVER_STATUS, "Server Status...")
             if self.log_path:
                 user32.AppendMenuW(menu, MF_STRING, CMD_VIEW_LOG, "View Server Log")
+            update_label = self.update_label_fn() if self.update_label_fn else None
+            if update_label and self.on_install_update:
+                user32.AppendMenuW(menu, MF_STRING, CMD_INSTALL_UPDATE, update_label)
+            if self.on_check_updates:
+                user32.AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATES, "Check for Updates...")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, MF_STRING, CMD_STOP_SERVER, "Safely Stop ExamScan")
 
@@ -224,6 +251,10 @@ class WindowsTrayApp:
                     os.startfile(str(self.log_path))
                 except Exception:
                     pass
+            elif cmd == CMD_INSTALL_UPDATE and self.on_install_update:
+                threading.Thread(target=self.on_install_update, daemon=True).start()
+            elif cmd == CMD_CHECK_UPDATES and self.on_check_updates:
+                threading.Thread(target=self.on_check_updates, daemon=True).start()
             elif cmd == CMD_STOP_SERVER:
                 self._remove_tray_icon()
                 threading.Thread(target=self.on_stop, daemon=True).start()

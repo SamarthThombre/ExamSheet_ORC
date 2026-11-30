@@ -1,0 +1,218 @@
+name: ExamScan Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+    branches:
+      - main
+    paths:
+      - "VERSION"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ci:
+    name: Verify Sync & CI Suite
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-prod.txt
+          pip install pytest httpx pandas
+
+      - name: Verify version sync, docs & JS syntax
+        run: |
+          python scripts/check_version_sync.py
+          python scripts/check_doc_paths.py
+          node --check frontend/app.js
+
+      - name: Run ExamScan CI checks
+        run: python scripts/run_ci.py
+
+  build-windows:
+    name: Build & Publish Windows Installer
+    needs: ci
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read & validate release version
+        id: meta
+        shell: pwsh
+        run: |
+          $ver = (Get-Content -Raw VERSION).Trim()
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tagVer = "${{ github.ref_name }}".TrimStart("v")
+            if ($tagVer -ne $ver) {
+              throw "Tag version '$tagVer' does not match VERSION '$ver'."
+            }
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=v$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-prod.txt
+          pip install pyinstaller
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $isccCandidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          )
+          $found = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) {
+            choco install innosetup -y --no-progress
+            $found = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $found) {
+            throw "Inno Setup 6 ISCC.exe could not be located."
+          }
+          "ISCC_PATH=$found" >> $env:GITHUB_ENV
+
+      - name: Build PyInstaller desktop bundle
+        run: pyinstaller --noconfirm packaging/examscan.spec
+
+      - name: Headless executable smoke test (isolated C:\Windows\Temp)
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $sandbox = Join-Path "C:\Windows\Temp" ("examscan_ci_smoke_" + [guid]::NewGuid().ToString("N").Substring(0,8))
+          $localApp = Join-Path $sandbox "LocalAppData"
+          $tmpDir = Join-Path $sandbox "Tmp"
+          New-Item -ItemType Directory -Force -Path $localApp, $tmpDir | Out-Null
+
+          $exePath = Resolve-Path "dist\examscan_ocr\examscan_ocr.exe"
+          $port = 18042
+
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = $exePath.Path
+          $psi.WorkingDirectory = "C:\Windows\Temp"
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.EnvironmentVariables["PORT"] = "$port"
+          $psi.EnvironmentVariables["LOCALAPPDATA"] = $localApp
+          $psi.EnvironmentVariables["TEMP"] = $tmpDir
+          $psi.EnvironmentVariables["TMP"] = $tmpDir
+          $psi.EnvironmentVariables["EXAMSCAN_NO_TRAY"] = "1"
+          $psi.EnvironmentVariables["EXAMSCAN_NO_BROWSER"] = "1"
+          $psi.EnvironmentVariables["EXAMSCAN_DISABLE_UPDATE_CHECK"] = "1"
+
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          try {
+            $base = "http://127.0.0.1:$port"
+            $readyOk = $false
+            for ($i = 0; $i -lt 45; $i++) {
+              if ($proc.HasExited) {
+                throw "examscan_ocr.exe exited prematurely with code $($proc.ExitCode)"
+              }
+              try {
+                $r = Invoke-RestMethod -Uri "$base/ready" -TimeoutSec 2
+                if ($r.status -eq "ready" -and $r.checks.checksums_verified -eq $true) {
+                  $readyOk = $true
+                  break
+                }
+              } catch {}
+              Start-Sleep -Seconds 1
+            }
+            if (-not $readyOk) {
+              throw "/ready did not report ready + checksums_verified within 45s"
+            }
+
+            $h = Invoke-RestMethod -Uri "$base/health" -TimeoutSec 5
+            if ($h.version -ne $ver) {
+              throw "/health version '$($h.version)' != '$ver'"
+            }
+
+            $ui = Invoke-WebRequest -Uri "$base/ui/" -UseBasicParsing -TimeoutSec 5
+            if ($ui.StatusCode -ne 200 -or $ui.Content -notmatch "ExamScan") {
+              throw "/ui/ check failed"
+            }
+
+            $upd = Invoke-RestMethod -Uri "$base/v2/system/update-status" -TimeoutSec 5
+            if ($upd.current_version -ne $ver) {
+              throw "/v2/system/update-status version mismatch: $($upd.current_version)"
+            }
+
+            # Verify drain-shutdown stops the process cleanly
+            try {
+              Invoke-RestMethod -Method Post -Uri "$base/v2/jobs/drain-shutdown" -TimeoutSec 5 | Out-Null
+            } catch {}
+            if (-not $proc.WaitForExit(10000)) {
+              $proc.Kill()
+              throw "examscan_ocr.exe did not exit after /v2/jobs/drain-shutdown"
+            }
+            Write-Host "Headless .exe smoke test PASSED on port $port (version $ver)."
+          } finally {
+            if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $sandbox
+          }
+
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          & "$env:ISCC_PATH" "/DAppVersion=$ver" "packaging\ExamScanInstaller.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Generate SHA256SUMS.txt and latest.json
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          python scripts/generate_release_metadata.py `
+            --version "$ver" `
+            --installer "dist/installer/ExamScanSetup-$ver.exe" `
+            --repo "${{ github.repository }}"
+        shell: pwsh
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExamScan-Windows-${{ steps.meta.outputs.version }}
+          path: |
+            dist/installer/ExamScanSetup-${{ steps.meta.outputs.version }}.exe
+            dist/installer/SHA256SUMS.txt
+            dist/installer/latest.json
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ExamScan Desktop ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/installer/ExamScanSetup-${{ steps.meta.outputs.version }}.exe
+            dist/installer/SHA256SUMS.txt
+            dist/installer/latest.json

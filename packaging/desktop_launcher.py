@@ -181,21 +181,31 @@ def _configure_headless_stdio(log_path: Path) -> None:
             sys.stderr = log_fp
 
 
-def _load_tray_cls():
-    try:
-        from packaging.win_tray import WindowsTrayApp
-        return WindowsTrayApp
-    except Exception:
-        import importlib.util
-        tray_file = Path(__file__).resolve().parent / "win_tray.py"
-        if not tray_file.is_file():
-            return None
-        spec = importlib.util.spec_from_file_location("examscan_win_tray", tray_file)
-        if spec and spec.loader:
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return getattr(mod, "WindowsTrayApp", None)
+def _load_packaging_module(module_name: str, filename: str):
+    import importlib.util
+
+    bundle_root = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent)))
+    candidates = [
+        Path(__file__).resolve().parent / filename,
+        bundle_root / "packaging" / filename,
+    ]
+    for path in candidates:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location(module_name, path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
     return None
+
+
+def _load_tray_cls():
+    mod = _load_packaging_module("examscan_win_tray", "win_tray.py")
+    return getattr(mod, "WindowsTrayApp", None) if mod is not None else None
+
+
+def _load_updater_mod():
+    return _load_packaging_module("examscan_updater", "updater.py")
 
 
 def main() -> None:
@@ -219,6 +229,7 @@ def main() -> None:
 
     host = os.environ["HOST"]
     base_port = int(os.environ["PORT"])
+    no_browser = os.environ.get("EXAMSCAN_NO_BROWSER", "").lower() in {"1", "true", "yes"}
 
     already_running, port = _find_port_or_running_instance(host, base_port, span=11)
     ui_url = f"http://{host}:{port}/ui/"
@@ -227,12 +238,16 @@ def main() -> None:
     # Idempotent launch: if ExamScan is already running, just open the UI and exit
     if already_running:
         print(f"ExamScan OCR is already running on port {port}. Opening {ui_url}...", flush=True)
-        webbrowser.open(ui_url)
+        if not no_browser:
+            webbrowser.open(ui_url)
         return
 
     os.environ["PORT"] = str(port)
-    print(f"[2/4] Opening startup splash screen for {ui_url}...", flush=True)
-    _write_and_open_loading_page(ui_url, health_url, port)
+    if not no_browser:
+        print(f"[2/4] Opening startup splash screen for {ui_url}...", flush=True)
+        _write_and_open_loading_page(ui_url, health_url, port)
+    else:
+        print(f"[2/4] Headless mode: splash browser skipped for {ui_url}", flush=True)
 
     threading.Thread(
         target=_wait_and_log_ready,
@@ -243,6 +258,7 @@ def main() -> None:
     print("[3/4] Loading FastAPI & ONNX Runtime models (first cold start takes ~20-45s)...", flush=True)
     import uvicorn
     from app.main import app
+    from app.config import settings
 
     server = uvicorn.Server(
         uvicorn.Config(
@@ -254,7 +270,62 @@ def main() -> None:
         )
     )
 
+    api_base_url = f"http://{host}:{port}"
+    api_key = os.environ.get("ADMIN_API_KEY", "ep_admin_master_secret_key_deploy2")
+    updater_mod = _load_updater_mod()
+    stop_event = threading.Event()
     tray_app = None
+
+    def _request_stop() -> None:
+        try:
+            req = urllib.request.Request(
+                f"{api_base_url}/v2/jobs/drain-shutdown",
+                method="POST",
+                headers={"X-API-Key": api_key},
+            )
+            urllib.request.urlopen(req, timeout=2.0).close()
+        except Exception:
+            pass
+        server.should_exit = True
+
+    def _notify_user(title: str, msg: str) -> None:
+        if tray_app is not None:
+            tray_app.show_balloon(title, msg)
+
+    def _relaunch_path():
+        if getattr(sys, "frozen", False):
+            return Path(sys.executable).resolve()
+        return None
+
+    def _update_worker_loop() -> None:
+        if updater_mod is None:
+            return
+        # Short delay so ONNX warmup completes before background update check
+        if stop_event.wait(3.0):
+            return
+        try:
+            res = updater_mod.check_for_updates(current_version=settings.APP_VERSION, force=False)
+            if res.get("update_available") and tray_app is not None:
+                tray_app.show_balloon(
+                    "ExamScan Update Available",
+                    f"Version {res.get('latest_version')} is ready. Open the portal or tray menu to update.",
+                )
+        except Exception:
+            pass
+
+        while not stop_event.wait(1.0):
+            try:
+                updater_mod.process_pending_update_command(
+                    current_version=settings.APP_VERSION,
+                    api_base_url=api_base_url,
+                    api_key=api_key,
+                    relaunch_exe=_relaunch_path(),
+                    request_stop_fn=_request_stop,
+                    notify_fn=_notify_user,
+                )
+            except Exception:
+                pass
+
     if os.environ.get("EXAMSCAN_NO_TRAY", "").lower() not in {"1", "true", "yes"}:
         tray_cls = _load_tray_cls()
         if tray_cls is not None:
@@ -272,17 +343,37 @@ def main() -> None:
                 except Exception:
                     return f"ExamScan OCR is starting or busy on {ui_url}..."
 
-            def _request_stop() -> None:
+            def _update_label():
+                if updater_mod is None:
+                    return None
+                st = updater_mod.load_status(settings.APP_VERSION)
+                if st.get("update_available") and st.get("latest_version"):
+                    return f"Install Update v{st['latest_version']}..."
+                return None
+
+            def _check_updates_now() -> None:
+                if updater_mod is None:
+                    return
+                res = updater_mod.check_for_updates(current_version=settings.APP_VERSION, force=True)
+                if res.get("update_available"):
+                    _notify_user("ExamScan Update Available", f"Version {res.get('latest_version')} is available.")
+                    if not no_browser:
+                        webbrowser.open(ui_url)
+                elif res.get("download_state") == "offline":
+                    _notify_user("ExamScan Update Check", "Offline — could not reach GitHub Releases.")
+                else:
+                    _notify_user("ExamScan Up to Date", f"You are running v{settings.APP_VERSION}.")
+
+            def _install_update_now() -> None:
+                if updater_mod is None:
+                    return
                 try:
-                    req = urllib.request.Request(
-                        f"http://{host}:{port}/v2/jobs/drain-shutdown",
-                        method="POST",
-                        headers={"X-API-Key": os.environ.get("ADMIN_API_KEY", "ep_admin_master_secret_key_deploy2")},
+                    updater_mod._write_json(
+                        updater_mod.get_command_path(),
+                        {"action": "install", "api_base_url": api_base_url},
                     )
-                    urllib.request.urlopen(req, timeout=2.0).close()
                 except Exception:
                     pass
-                server.should_exit = True
 
             tray_app = tray_cls(
                 ui_url=ui_url,
@@ -291,12 +382,19 @@ def main() -> None:
                 log_path=log_path,
                 status_fn=_query_status,
                 on_stop=_request_stop,
+                on_check_updates=_check_updates_now,
+                on_install_update=_install_update_now,
+                update_label_fn=_update_label,
             )
             tray_app.start()
+
+    if updater_mod is not None:
+        threading.Thread(target=_update_worker_loop, name="ExamScanUpdater", daemon=True).start()
 
     try:
         server.run()
     finally:
+        stop_event.set()
         if tray_app is not None:
             tray_app.stop()
 

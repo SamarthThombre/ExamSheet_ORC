@@ -1,0 +1,275 @@
+"""
+tests_v2/test_autoupdate.py:
+Offline unit and integration tests for ExamScan Desktop auto-update,
+version synchronization, release metadata generation, and safe upgrade guards.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import http.server
+import importlib.util
+import json
+import socketserver
+import threading
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from app.auth import ADMIN_DEFAULT_KEY
+from app.main import app
+from scripts.check_version_sync import check_sync
+from scripts.generate_release_metadata import write_release_metadata
+
+ROOT = Path(__file__).resolve().parents[1]
+
+_updater_spec = importlib.util.spec_from_file_location("examscan_updater", ROOT / "packaging" / "updater.py")
+assert _updater_spec and _updater_spec.loader
+updater = importlib.util.module_from_spec(_updater_spec)
+_updater_spec.loader.exec_module(updater)
+
+
+class _SilentHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+def _serve_directory(directory: Path):
+    handler = functools.partial(_SilentHandler, directory=str(directory))
+
+    class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    srv = ReusableTCPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def test_version_sync_passes_on_repository():
+    ok, errors, _ = check_sync(ROOT)
+    assert ok, f"Version sync failed: {errors}"
+
+
+def test_semver_comparison():
+    assert updater.is_newer_version("2.2.1", "2.2.0") is True
+    assert updater.is_newer_version("v2.3.0", "2.2.9") is True
+    assert updater.is_newer_version("3.0.0", "2.9.9") is True
+    assert updater.is_newer_version("2.2.1", "2.2.1-rc.1") is True
+    assert updater.is_newer_version("2.2.1-rc.1", "2.2.1") is False
+    assert updater.is_newer_version("2.2.0", "2.2.0") is False
+    assert updater.is_newer_version("2.1.9", "2.2.0") is False
+    assert updater.is_newer_version("invalid", "2.2.0") is False
+
+
+def test_updater_check_download_verify_and_tamper_rejection(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    serve_dir = tmp_path / "remote"
+    serve_dir.mkdir()
+
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
+
+    fake_exe = serve_dir / "ExamScanSetup-9.9.9.exe"
+    fake_payload = b"MZ-MOCK-INSTALLER-PAYLOAD" * 64
+    fake_exe.write_bytes(fake_payload)
+    good_sha = hashlib.sha256(fake_payload).hexdigest()
+
+    srv, base_url = _serve_directory(serve_dir)
+    try:
+        latest_meta = {
+            "version": "9.9.9",
+            "tag": "v9.9.9",
+            "installer_url": f"{base_url}/ExamScanSetup-9.9.9.exe",
+            "installer_filename": "ExamScanSetup-9.9.9.exe",
+            "sha256": good_sha,
+            "size_bytes": len(fake_payload),
+            "release_notes": ["Added faster PDF splitting", "Fixed inspector shortcut"],
+            "platforms": {
+                "windows": {
+                    "url": f"{base_url}/ExamScanSetup-9.9.9.exe",
+                    "filename": "ExamScanSetup-9.9.9.exe",
+                    "sha256": good_sha,
+                    "size_bytes": len(fake_payload),
+                }
+            },
+        }
+        (serve_dir / "latest.json").write_text(json.dumps(latest_meta), encoding="utf-8")
+
+        # 1. Check finds update cleanly
+        res = updater.check_for_updates("2.2.1", url=f"{base_url}/latest.json")
+        assert res["update_available"] is True
+        assert res["latest_version"] == "9.9.9"
+        assert res["download_state"] == "idle"
+        assert updater.get_status_path().exists()
+
+        # 2. Download & SHA-256 verification succeeds
+        downloaded = updater.download_and_verify_installer(res)
+        assert downloaded.is_file()
+        assert downloaded.read_bytes() == fake_payload
+        assert updater.load_status("2.2.1")["download_state"] == "ready_to_install"
+
+        # 3. Tampered checksum raises & deletes .part without overwriting good file
+        tampered_meta = dict(res)
+        tampered_meta["installer_filename"] = "TamperedSetup.exe"
+        tampered_meta["sha256"] = "0" * 64
+        with pytest.raises(ValueError, match="SHA-256 verification failed"):
+            updater.download_and_verify_installer(tampered_meta)
+        assert not (updater.get_updates_dir() / "TamperedSetup.exe").exists()
+        assert not (updater.get_updates_dir() / "TamperedSetup.exe.part").exists()
+    finally:
+        srv.shutdown()
+
+
+def test_updater_offline_and_airgap_disable_fail_silently(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+
+    # Air-gap env opt-out makes zero network calls
+    monkeypatch.setenv("EXAMSCAN_DISABLE_UPDATE_CHECK", "1")
+    res_disabled = updater.check_for_updates("2.2.1", url="http://127.0.0.1:1/nonexistent.json")
+    assert res_disabled["update_available"] is False
+    assert res_disabled["download_state"] == "disabled"
+
+    # Forced check on dead port fails cleanly without raising
+    res_offline = updater.check_for_updates("2.2.1", url="http://127.0.0.1:1/latest.json", timeout=0.3, force=True)
+    assert res_offline["update_available"] is False
+    assert res_offline["download_state"] == "offline"
+    assert res_offline["error"]
+
+
+def test_api_update_status_and_actions_zero_network(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
+
+    # Seed update_status.json written by desktop updater
+    updater.save_status(
+        {
+            "checked_at": "2026-11-30T10:00:00Z",
+            "current_version": "2.2.0",
+            "latest_version": "2.9.0",
+            "tag": "v2.9.0",
+            "update_available": True,
+            "installer_url": "https://github.com/SamarthThombre/ExamSheet_ORC/releases/download/v2.9.0/ExamScanSetup-2.9.0.exe",
+            "installer_filename": "ExamScanSetup-2.9.0.exe",
+            "sha256": "a" * 64,
+            "size_bytes": 1234,
+            "release_notes": ["New desktop updater"],
+            "download_state": "idle",
+            "downloaded_installer": None,
+            "error": None,
+        }
+    )
+
+    with TestClient(app, headers={"X-API-Key": ADMIN_DEFAULT_KEY}) as client:
+        r_status = client.get("/v2/system/update-status")
+        assert r_status.status_code == 200
+        body = r_status.json()
+        assert body["update_available"] is True
+        assert body["can_install_now"] is True
+        assert body["latest_version"] == "2.9.0"
+
+        # Dismiss hides banner only
+        r_dismiss = client.post("/v2/system/update-action", json={"action": "dismiss"})
+        assert r_dismiss.status_code == 200
+        assert r_dismiss.json()["status"]["banner_dismissed"] is True
+
+        # Skip hides update_available
+        r_skip = client.post("/v2/system/update-action", json={"action": "skip"})
+        assert r_skip.status_code == 200
+        assert r_skip.json()["status"]["update_available"] is False
+
+        # Clear skip restores
+        r_clear = client.post("/v2/system/update-action", json={"action": "clear_skip"})
+        assert r_clear.status_code == 200
+        assert r_clear.json()["status"]["update_available"] is True
+
+        # Request install queues local command file cleanly
+        r_inst = client.post("/v2/system/update-action", json={"action": "install"})
+        assert r_inst.status_code == 200
+        assert updater.get_command_path().exists()
+        cmd_data = json.loads(updater.get_command_path().read_text(encoding="utf-8"))
+        assert cmd_data["action"] == "install"
+
+
+def test_api_install_refuses_while_active_jobs_exist(tmp_path, monkeypatch):
+    from app.jobs import job_store
+
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    monkeypatch.setattr(job_store, "list_active_count", lambda: 2)
+
+    with TestClient(app, headers={"X-API-Key": ADMIN_DEFAULT_KEY}) as client:
+        r_status = client.get("/v2/system/update-status")
+        assert r_status.status_code == 200
+        assert r_status.json()["can_install_now"] is False
+        assert r_status.json()["active_jobs"] == 2
+
+        r_inst = client.post("/v2/system/update-action", json={"action": "install"})
+        assert r_inst.status_code == 409
+        assert "OCR job(s)" in r_inst.json()["detail"]
+
+
+def test_generate_release_metadata_extracts_changelog(tmp_path):
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(
+        "# Changelog\n\n## [2.2.1] - 2026-11-30\n- Added Windows CI release workflow\n- Added desktop updater\n\n## [2.2.0] - 2026-11-29\n- Old bullet\n",
+        encoding="utf-8",
+    )
+    inst = tmp_path / "ExamScanSetup-2.2.1.exe"
+    inst.write_bytes(b"INSTALLER-BYTES")
+
+    latest_path, sums_path = write_release_metadata(
+        version="2.2.1",
+        installer_path=inst,
+        out_dir=tmp_path,
+        repo="SamarthThombre/ExamSheet_ORC",
+        changelog_path=changelog,
+    )
+    meta = json.loads(latest_path.read_text(encoding="utf-8"))
+    assert meta["version"] == "2.2.1"
+    assert meta["tag"] == "v2.2.1"
+    assert meta["release_notes"] == ["Added Windows CI release workflow", "Added desktop updater"]
+    assert meta["platforms"]["windows"]["sha256"] == meta["sha256"]
+    assert f"{meta['sha256']}  ExamScanSetup-2.2.1.exe" in sums_path.read_text(encoding="utf-8")
+
+
+def test_trigger_safe_self_upgrade_dry_run_drains_and_builds_helper(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    installer = tmp_path / "ExamScanSetup-2.2.2.exe"
+    installer.write_bytes(b"INSTALLER-EXE-BYTES")
+    good_sha = hashlib.sha256(installer.read_bytes()).hexdigest()
+
+    calls = []
+
+    def fake_query(url, headers=None, method="GET", timeout=3.0):
+        calls.append((method, url))
+        if url.endswith("/v2/system/update-status"):
+            return {"current_version": "2.2.1", "active_jobs": 0}
+        return {"status": "draining"}
+
+    monkeypatch.setattr(updater, "_query_local_json", fake_query)
+    stopped = []
+    res = updater.trigger_safe_self_upgrade(
+        installer_path=installer,
+        api_base_url="http://127.0.0.1:8000",
+        api_key=ADMIN_DEFAULT_KEY,
+        expected_sha256=good_sha,
+        pid=43210,
+        relaunch_exe=tmp_path / "examscan_ocr.exe",
+        request_stop_fn=lambda: stopped.append(True),
+        dry_run=True,
+    )
+    assert stopped == [True]
+    assert ("POST", "http://127.0.0.1:8000/v2/jobs/drain-shutdown") in calls
+    helper = Path(res["helper_script"])
+    assert helper.is_file()
+    text = helper.read_text(encoding="utf-8")
+    assert "Wait" in text or "43210" in text
+    assert "/SILENT" in text
+    helper.unlink(missing_ok=True)
+

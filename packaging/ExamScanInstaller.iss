@@ -1,7 +1,7 @@
 ; Inno Setup 6 script for ExamScan OCR Desktop Edition
 
 #ifndef AppVersion
-  #define AppVersion "2.2.0"
+  #define AppVersion "2.3.0"
 #endif
 
 #define AppName "ExamScan OCR"
@@ -49,3 +49,20 @@ Filename: "{app}\Start ExamScan.bat"; Description: "Launch {#AppName}"; Flags: n
 
 [UninstallRun]
 Filename: "{app}\Stop ExamScan.bat"; Flags: runhidden; RunOnceId: "StopExamScan"
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+  PsCmd: String;
+begin
+  Result := '';
+  PsCmd :=
+    '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "' +
+    '8000..8010 | ForEach-Object { ' +
+    '  try { Invoke-WebRequest -Method Post -Uri (''http://127.0.0.1:'' + $_ + ''/v2/jobs/drain-shutdown'') -Headers @{''X-API-Key''=''ep_admin_master_secret_key_deploy2''} -UseBasicParsing -TimeoutSec 1 | Out-Null } catch {} ' +
+    '}; Start-Sleep -Milliseconds 700"';
+  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM examscan_ocr.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(1000);
+end;

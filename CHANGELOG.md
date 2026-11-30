@@ -1,0 +1,128 @@
+# Changelog
+
+All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
+
+## [2.3.0] - 2026-12-01 (UX Polish, Validation, Unified Export Dropdown & Auto-Update)
+
+### Added & Fixed
+- **Review Dashboard & Table Improvements (`frontend/`)**:
+  - Streamlined metric strip to 4 actionable cards (`Total Sheets`, `Verified (OK)`, `Needs Review`, `Rescan Required`), removing `Average Total` and `Avg OCR Conf`.
+  - Added per-row `Delete` action alongside `Inspect` using shared batch history sync, enforced `0 <= Q1..Q5 <= 14` limits inline and in Inspector, and collapsed stale OCR warnings into a clean green `Verified` tag once teacher-confirmed with zero remaining structural issues.
+- **Sheet Inspector & Trackpad Ergonomics (`frontend/`)**:
+  - Moved live Sum agreement badge (`Sum X • AGREE / MISMATCH`) into the `Question Marks (Q1 – Q5)` header row and added dynamic Green/Red `Status: OK (Save)` / `Status: Fix It` feedback on duplicate roll numbers, out-of-range Q marks, or sum mismatches.
+  - Added adaptive per-column Q1–Q5 suggestion pills (automatically suppressed when valid & agreed) and separated pinch-to-zoom (`Ctrl/Meta + Wheel` anchored at cursor) from native 60fps two-finger scrolling.
+- **Unified Export / Download Dropdown (`frontend/app.js`, `frontend/index.html`)**:
+  - Consolidated exports under one `Export / Download` dropdown offering **Marks** (`.csv`, `.xlsx`, Register `.pdf`, and offline Scanned Cover Sheets Binder `.pdf` supporting history batches) and **CO Attainment** (`.xlsx`, `.csv`, Report `.pdf`).
+
+## [2.2.1] - 2026-11-30 (Automated CI/CD Releases & Safe Self-Updater)
+
+### Added & Fixed
+- **Windows CI & Automated Release Pipeline (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests_v2/`)**:
+  - Guarded benchmark tests when gitignored `data/` images are absent and added `pypdfium2==5.13.0` to `requirements-prod.txt` so GitHub Actions CI passes cleanly.
+  - Added automated Windows build & publish workflow generating `ExamScanSetup-<ver>.exe`, `SHA256SUMS.txt`, and `latest.json`.
+- **Air-Gap-Safe Desktop Update Checker & In-Place Self-Updater (`packaging/updater.py`, `packaging/desktop_launcher.py`, `packaging/win_tray.py`, `packaging/ExamScanInstaller.iss`, `frontend/`)**:
+  - Background check against GitHub Releases `latest.json` (fails silently offline; respects `EXAMSCAN_DISABLE_UPDATE_CHECK=1`).
+  - Added Web Portal update banner & Release Notes modal backed by local-disk-only `/v2/system/update-status` and `/v2/system/update-action` routes (preserving 0 outbound calls in `app/` and `ocr_v2/`).
+  - Enforced active-job drain, SHA-256 verification before silent installer launch, and Inno Setup `PrepareToInstall` shutdown hook preserving `%LOCALAPPDATA%\ExamScan\jobs.db`.
+- **Version Synchronization & Release Scripts (`scripts/bump_version.py`, `scripts/check_version_sync.py`, `scripts/generate_release_metadata.py`)**:
+  - Added single-command version bumping and CI enforcement across `VERSION`, `app/config.py`, installer `.iss`, `frontend/index.html`, and `manifest.json`.
+
+## [2.2.0] - 2026-11-29 (MERN Portal Parity, Interactive Field Overlays & Keyboard Navigation)
+
+### Added & Fixed
+- **MERN UX Parity & Verification Ergonomics (`frontend/index.html`, `frontend/styles.css`, `frontend/app.js`, `app/routers_v2.py`)**:
+  - Added normalized `field_boxes` output in `/v2/predict` and interactive Sheet Inspector bounding-box overlays + hover sync.
+  - Matched MERN card/badge styling, CO configuration modal (`T`, `L3`, `L2`, Q1–Q5 CO mapping), roster CSV templates & search, inline table edits, keyboard shortcuts (`Ctrl+Enter`, `Alt+Left/Right`, `+/-`/`0`, `Esc`), and SQLite batch history preview pruning (`/v2/history/prune-previews`).
+
+## [2.1.2] - 2026-11-29 (VM UX Polish, Batch History, Inspector Zoom/Delete)
+
+### Added & Fixed
+- **Instant Startup Splash & Console Progress (`packaging/desktop_launcher.py`, `packaging/Start ExamScan.bat`)**:
+  - Added immediate `[1/4]..[4/4]` console progress output and an offline `examscan_loading_<port>.html` splash page that polls `/health` and auto-redirects to `/ui/` when ready (eliminating premature `"Page not found"` tabs during cold VM startup).
+- **Persistent Batch History (`app/jobs.py`, `app/main.py`, `frontend/`)**:
+  - Added `batch_history` SQLite table in `jobs.db` with `/v2/history` CRUD endpoints (API-key isolated, zero-PII logging).
+  - Added **Recent Batches** sidebar on the Home screen to reopen or delete past processed batches.
+- **UI & Inspector Refinements (`frontend/index.html`, `frontend/styles.css`, `frontend/app.js`)**:
+  - Removed Print Summary, Export Batch PDF, and connection URL/API key Settings modal (`serverStatusBtn` now reflects local server status directly).
+  - Made the CO Attainment card compact and collapsible by default (`Show Table` toggle + inline CO1–CO5 mean summary pills).
+  - Added **Zoom In / Zoom Out / Fit** (+ scroll-wheel zoom and drag-to-pan) and **Delete Sheet** button inside the Sheet Inspector modal.
+
+## [2.1.1] - 2026-11-28 (W3: Q-Cell Polish, CO Attainment XLSX & Installer)
+
+### Added & Fixed
+- **Format A Q-Cell Accuracy (`ocr_v2/cell_reader.py`)**:
+  - Guarded trailing `.` half-mark inference with `max_marks` (`'14.'` -> `14.0` instead of `14.5 OUT_OF_RANGE`).
+  - Added `+0.` -> `+0.5` inference (`'06.S+0:'` -> `7.0`), flagged `+0` (`INCOMPLETE_EXPRESSION`), preserved `.5` on trailing `+` (`'02.5+'` -> `3.0`), and normalized `\d+\.8[-.]*` tails (`'11.8'`, `'8.8'`, `'11.8-'`).
+  - Applied safe lookalike mapping (`O/o->0, S/s->5, I/l/|/L->1, g->9`) before `[A-Za-z]{2,}` rejection (`'SS'`, `'OS'`, `'LO'`, `'og'`, `'oo'`) while keeping printed words rejected.
+  - Tightened left border removal scan in `apply_crop_remedy()` from `0.10*w` to `0.04*w`.
+- **Teacher Portal & CO Attainment (`frontend/index.html`, `frontend/styles.css`, `frontend/app.js`)**:
+  - Raised portrait A4 upload `maxEdge` from `1600` to `2400` and JPEG quality from `0.85` to `0.92`.
+  - Matched Inspector sum agreement with backend `.5` rounding (`Math.floor(sum + 0.5)`).
+  - Kept `buildResultsCSV()` exact 9-column schema unchanged while adding optional `roll,name,email` roster parsing, live View 3 **Course Outcome (CO) Attainment Summary** (`T`, `L3`, `L2`, `L1`), and zero-dependency pure-JS 2-sheet `.xlsx` export (`Detailed CO Attainment` + `Summary CO Attainment`).
+- **Desktop Packaging (`packaging/`) & Cleanup**:
+  - Removed unused `models/best.onnx` from `examscan.spec` and added test/experiment modules to `excludes`.
+  - Upgraded `desktop_launcher.py` with HTTP `/health` (`engine_name == "v2"`) identity check and `8000-8010` port auto-selection; paired `Start ExamScan.bat` and graceful `/v2/jobs/drain-shutdown` in `Stop ExamScan.bat`.
+  - Updated `.gitignore` (`.venv-build/`, `build/`, `dist/`, `share_games_server.py`), `VERSION` (`2.1.1`), manifests, and Inno Setup installer build (`ExamScanSetup-2.1.1.exe`).
+
+## [2.1.0] - 2026-11-27 (W2: Format A Recovery & Pre-Freeze Packaging)
+
+### Fixed (Format A / Shared Pipeline)
+- **B1 (`app/config.py`)**: Defaulted `ENABLE_PAGE_LOCALISER` to `false` to prevent accuracy degradation on clean scans.
+- **B8 (`configs/formats/format_original.yaml`, `ocr_v2/fields.py`, `ocr_v2/reader.py`, `app/routers_v2.py`)**: Wired YAML `clip_*` thresholds (`clip_edge_min_pixels: 28`, `clip_inner_min_pixels: 32`) and `fallback_subcrop_x_offset_px`, and checked true full-width edge strips in `check_total_clipped()` while keeping `0.995*w` OCR crop — fixing false `TOTAL_CLIPPED` rejections (`page_000004`, `page_000097` no longer silent-clipped) without regressing border-margin digits.
+- **P1/P2 (`ocr_v2/reader.py`)**: Allowed parenthesized 2-digit totals followed by trailing stamps (`85-49(54)AP`) in `is_digit_like_total()`, separated bracket/paren tokens with spaces instead of concatenation, added guarded single-digit-match `LHS_RHS_DIFF_RECOVERED` recovery (`needs_review`), and allowed clean sub-crop results to override `LHS_RHS_DIFF_RECOVERED`.
+- **B2 (`app/routers_v2.py`)**: Honored configured `crop_pad_pct` (`0.04`) on Format A question-cell crops instead of hardcoded `0.0`.
+- **B3 (`app/routers_v2.py`)**: Added smart aligned-image fallback for Format A grand total when unaligned crop returns `None` or `< 10` (`page_000090` recovered).
+- **B4 (`configs/formats/format_original.yaml`, `ocr_v2/table.py`)**: Converted Format A `header` search window to normalized fractions (`[0.48, 0.67, 0.70, 0.99]`) and tightened `grand_total` windows (`y2=0.83`) to reject footer false matches.
+- **B5 (`ocr_v2/formats.py`)**: Normalized width to 1600 px prior to comb color band check when input width `< 1600`.
+- **B6 (`ocr_v2/cell_reader.py`)**: Added middle-dot (`·` -> `.`) and `'l'/'I'/'|'` -> `'1'` normalisation in question-cell parsing.
+- **B7 (`ocr_v2/cell_reader.py`)**: Added `dark_ink_ratio < 0.012` foreground ink floor on `0.0` predictions in `check_unreadable_signals()`.
+
+### Added & Changed (Packaging, Offline UI & Versioning)
+- **PyInstaller `_MEIPASS` & Writable Data Paths (`app/config.py`, `app/main.py`, `app/routers_v2.py`, `app/manifest_helper.py`, `ocr_v2/*`, `packaging/examscan.spec`)**: Made bundled asset/config/template/model paths `_MEIPASS`-aware, routed uploads/DB/temp writes to `%LOCALAPPDATA%\ExamScan` when frozen, updated offline UI CSP (`img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'`), and added `/` redirect to `/ui/` (when `ENABLE_UI=true`) or `/docs`.
+- **Release Versioning & Manifests**: Updated `VERSION` and `Settings.APP_VERSION` to `2.1.0`; regenerated `models/manifest.json`, `experiments/m7b/manifest.json`, and `manifest.json`.
+- **Format B Support Policy (`LIMITATIONS.md`, `W1_FAILURE_REPORT.md`)**: Marked Format B (`format_v2`) frozen and documented baseline/post-W2 empirical results.
+
+## [2.1.0-deploy2] - 2026-10-21 (Milestone DEPLOY-2)
+
+### Added
+- **Authentication & Role-Based Access Control**:
+  - Implemented `app/auth.py` with `X-API-Key` verification header.
+  - Hashed API key storage (SHA-256) in SQLite (`api_keys` table); zero plaintext keys stored.
+  - Admin-only key management endpoints (`POST /v2/admin/keys`, `GET /v2/admin/keys`, `DELETE /v2/admin/keys/{id}`).
+  - Cross-key job isolation: jobs can only be accessed or deleted by their owner or an administrator.
+- **Upload Validation & Limits**:
+  - Content-type validation (`415 Unsupported Media Type`).
+  - Magic-byte verification for JPEG, PNG, WEBP (`422 Unprocessable Content`).
+  - File size validation up to 25 MB (`413 Content Too Large`).
+  - Dimension and pixel limits: maximum 8000x8000 px and 40 Megapixels (`422 Unprocessable Content`).
+  - Corrupt image payload rejection (`422 Unprocessable Content`).
+  - Maximum batch file count cap of 200 sheets (`413 Content Too Large`).
+  - Per-key sliding-window rate limiting (`429 Too Many Requests`).
+  - Per-key active concurrent jobs cap (`429 Too Many Requests`).
+- **Privacy & Security**:
+  - Zero-PII logging: server logs redact roll numbers, marks, subject codes, and original filenames.
+  - Air-gap / offline verification: automated AST static scanner `scripts/scan_outbound_network.py` confirms 0 outbound network calls.
+  - Comprehensive privacy guide `docs/PRIVACY.md`.
+  - Retention lifecycle management: automatic purge of jobs and files older than `RETENTION_DAYS`.
+- **Operations & Observability**:
+  - Standardized `/metrics` endpoint exposing request counts, latencies (mean, p95), active queue length, job statuses, and diagnostic flag counts without PII.
+  - Request ID tracking middleware injecting `X-Request-ID` across all HTTP responses.
+  - SQLite online backup and restore functionality (`app.operations.backup_database` and `restore_database`).
+  - Free disk storage pre-check preventing submission when free space < 500 MB.
+  - Operations runbook `docs/RUNBOOK.md` and release checklist `docs/RELEASE_CHECKLIST.md`.
+  - Unified CI verification script `scripts/run_ci.py` and GitHub Actions workflow `.github/workflows/ci.yml`.
+
+### Changed
+- Refactored `app/jobs.py` to enforce authentication, job ownership, and upload validation.
+- Updated `Dockerfile` base image to `python:3.13-slim` matching the host Python 3.13.15 runtime.
+
+---
+
+## [2.0.0] - 2026-10-20 (Milestone DEPLOY-1)
+
+### Added
+- Asynchronous batch jobs API `/v2/jobs` with SQLite WAL persistence.
+- Monotonic progress polling and batch review evaluation.
+- Partial sheet detection (`PARTIAL_SHEET` flag).
+- Declared subject code support (`subject_code_declared`).
+- Dual anchor table detection and CTC margin lookalike disambiguation.

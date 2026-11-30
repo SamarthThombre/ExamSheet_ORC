@@ -1,20 +1,20 @@
 {
   "milestone": "DEPLOY-2c_FREEZE",
-  "version": "2.2.0",
-  "generated_at_utc": "2026-11-29T13:04:44.860084+00:00",
-  "manifest_hash": "f123fd43ff41ffaad4c814c4a0df17074049c6c4fe51f23e35334d5d204f5ce5",
+  "version": "2.3.0",
+  "generated_at_utc": "2026-11-30T18:41:17.973474+00:00",
+  "manifest_hash": "ea7a9ac85d4dc8d0d500cddc2849fe34d35de4584b65e665f4dbcc477f3bd351",
   "file_count": 45,
   "files": {
     "app/__init__.py": "b71dc8ad273ff5ea29e9854320b441e8424bb049fa96841f29219032ced192bf",
     "app/auth.py": "7b68b01b921866d6fc0c96e923dcb233b78788d2451f0b40cf8ddca513a9be0a",
-    "app/config.py": "25a0847618ed42d640330092f4f0d61bbcd61791fa7e4469a5cf20df6a6c86c3",
+    "app/config.py": "d09545531d9ae61b16694be0de00f70d09f5ad78dc8866b456d0869b8521965f",
     "app/jobs.py": "ec83562ac04a0f044204b5ef788fb88161b82323fe93e730eed2085ed5be248f",
     "app/main.py": "3a71ef6fb118227bac996a1cead251993eff5493dd45544f79a7cf12acd88760",
     "app/manifest_helper.py": "d9dd3ced30140c4333a814f0af670e71d91d034c9b0c993e3f30795a40d3d112",
     "app/metrics.py": "29e2da886c9c3f1173aac8b2ab66aa8c1ad95fb8c6ad6dbec1b7435ef88d8f9a",
     "app/operations.py": "e17aedae52d3d15597160a7cd0d3c502d912a1a9d050ffbc1212d190881ba8d0",
     "app/routers_admin.py": "c315560bdbd8d604916fb0a68e987036d1d4c2f2c6efe1edaea2788e0a4f3b50",
-    "app/routers_v2.py": "c3617ac70edcfc297d56932da48130f918ccc8f7abe3d4143c235b93e99ed1f8",
+    "app/routers_v2.py": "e4bbd4e9546e88032a8d63adf53cc6f56a8ae9d3be363068735eef30f7101c4e",
     "app/schemas.py": "998b1d2aaca7cbbb3f56c29b30452b5aeae0bac48a0cff8c5bd4cacef6c67d8d",
     "app/services/__init__.py": "3c7d09f32bcb21aef7a755c4f59cd60018a2d0b2d75e13c4a3cd6fd25e82caed",
     "app/services/ocr_service.py": "1b02ea37030987d3c6481cab11217cf388a986b7c795a9d1a5f27ce28adf9f0d",
@@ -47,8 +47,8 @@
     "configs/formats/format_v2.yaml": "85db095871e51669e648ce59b899ddf57c8c6322d763e44c9e51cb2c84e57d06",
     "models/PP-OCRv6_medium_rec_onnx/inference.onnx": "9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba",
     "models/manifest.json": "b2275f34a6b0ba41faa96de3a9bf803508246932be0895ebc549846dc55b7fef",
-    "requirements-prod.txt": "380c076ba904a529c66533cbbde074fdc857bedc3c8fb3c53557dd30e72f64d2",
+    "requirements-prod.txt": "2c38f222e9265045ceaa173fcb47ccb175861fe23e3e667b44f962adaf9566c8",
     "Dockerfile": "2625cb29c50c8c8c20850238bf603365474bd15c217d2b398a3219fdae801097",
-    "VERSION": "c4a2383a03bdb6739d16a0e24058e4b9c7da4e63d203e0be2f448868cc03c530"
+    "VERSION": "a42caf4a54bbbe27aa45b6efbc6356c5e299b19763e728b6cdb7201b02ebbe36"
   }
 }

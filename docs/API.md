@@ -172,3 +172,11 @@ Persists processed UI batch snapshots in SQLite (`jobs.db`) for reloading in the
 Requires `X-API-Key`. Splits an uploaded multi-page `.pdf` bundle offline using `pypdfium2` (up to 100 pages / 50 MB) and returns per-page JPEG images for staging or processing:
 
 - `POST /v2/convert-pdf`: Accepts multipart `file` (`.pdf`), optional `scale` (`2.0` default), and returns `{"success": true, "total_pages": N, "pages": [...]}`.
+
+## 6. Desktop Update Coordination (Local-Only / Zero Outbound Calls)
+
+ExamScan's FastAPI routes never make outbound network calls. Update status is fetched asynchronously by the desktop launcher into local JSON state and surfaced via:
+
+- `GET /v2/system/update-status`: Reads cached local update status, release notes, user skip/dismiss preferences, and live active job count (`can_install_now`).
+- `POST /v2/system/update-action`: Accepts `{"action": "check" | "install" | "skip" | "dismiss" | "clear_skip"}` (requires `X-API-Key`; refuses `install` with `409 Conflict` if active OCR jobs exist).
+

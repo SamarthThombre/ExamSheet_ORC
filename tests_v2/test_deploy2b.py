@@ -71,14 +71,13 @@ def test_sum_gate_independence_recovered_totals_never_agree():
 # PART 4: CLEAN SHUTDOWN DRILL
 # ==============================================================================
 
-def test_clean_shutdown_and_worker_drain():
+def test_clean_shutdown_and_worker_drain(synthetic_sheet_bytes):
     """
     Demonstrates clean shutdown behavior:
     1. During shutdown, new uploads are refused with 503 Service Unavailable.
     2. In-flight jobs transition cleanly to failed with SERVER_SHUTTING_DOWN.
     """
-    sample_img = PROJECT_ROOT / "data" / "page_000001.png"
-    img_bytes = sample_img.read_bytes()
+    img_bytes = synthetic_sheet_bytes
 
     with TestClient(app, headers={"X-API-Key": ADMIN_DEFAULT_KEY}) as client:
         # Submit a multi-sheet job

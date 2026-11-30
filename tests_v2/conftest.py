@@ -28,3 +28,17 @@ def reset_server_state():
     job_store.reset_shutdown()
     yield
     job_store.reset_shutdown()
+
+
+@pytest.fixture(scope="session")
+def synthetic_sheet_bytes() -> bytes:
+    """In-memory synthetic JPEG sheet for CI-safe upload/auth/queue tests without data/."""
+    import cv2
+    import numpy as np
+
+    canvas = np.full((1130, 800, 3), 248, dtype=np.uint8)
+    cv2.rectangle(canvas, (30, 30), (770, 1100), (200, 200, 220), 2)
+    cv2.putText(canvas, "SYNTHETIC EXAM COVER SHEET", (160, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (60, 60, 90), 2)
+    ok, enc = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    assert ok
+    return enc.tobytes()

@@ -20,7 +20,7 @@ class Settings:
     Application configuration settings with environment variable fallbacks.
     """
     APP_TITLE: str = "Exam Paper OCR Extractor API"
-    APP_VERSION: str = "2.2.0"
+    APP_VERSION: str = "2.3.0"
     APP_DESCRIPTION: str = "FastAPI backend for structured field extraction from exam cover-sheet images."
     DEBUG: bool = os.getenv("DEBUG", "false").lower() in {"1", "true", "yes"}
 

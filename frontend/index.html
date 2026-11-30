@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ExamScan Desktop — Exam Marks &amp; CO Verification Portal</title>
-  <link rel="stylesheet" href="styles.css?v=2.2.0" />
+  <link rel="stylesheet" href="styles.css?v=2.3.0" />
 </head>
 <body class="bg-slate-50">
   <!-- Top Navigation Bar (MERN Navbar style) -->
@@ -23,7 +23,7 @@
         <div class="brand-info">
           <div class="brand-name-row">
             <span class="brand-title-dark">ExamScan</span><span class="brand-title-indigo">Desktop</span>
-            <span class="brand-version-badge font-mono">v2.2.0</span>
+            <span class="brand-version-badge font-mono">v2.3.0</span>
           </div>
           <span class="brand-subtitle">Offline OCR v2 Teacher Verification Portal</span>
         </div>
@@ -43,6 +43,22 @@
       </div>
     </div>
   </header>
+
+  <!-- Update Available Banner (Hidden unless local update_status.json indicates a newer release) -->
+  <div id="updateBanner" class="update-banner no-print" style="display: none;">
+    <div class="update-banner-inner">
+      <div class="update-banner-msg">
+        <span class="update-pill-badge">UPDATE</span>
+        <span id="updateBannerText">A new version of ExamScan Desktop is available.</span>
+      </div>
+      <div class="update-banner-actions">
+        <button type="button" id="btnViewReleaseNotes" class="btn btn-slate-outline btn-xs">Release Notes</button>
+        <button type="button" id="btnInstallUpdateNow" class="btn btn-indigo-soft btn-xs">Update Now</button>
+        <button type="button" id="btnSkipUpdate" class="btn btn-secondary btn-xs" title="Skip this version">Skip</button>
+        <button type="button" id="btnDismissUpdateBanner" class="btn-icon-sm" title="Dismiss banner">&times;</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Main Container -->
   <main class="main-container">
@@ -249,23 +265,54 @@
             <span class="btn-count-pill" id="revRosterCountPill">0</span>
           </button>
 
-          <button id="btnExportCoXlsx" class="btn btn-emerald-soft" title="Export two-sheet CO Attainment Excel workbook">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>
-            Export CO Report
-          </button>
-
-          <button id="btnExportCsv" class="btn btn-slate-outline" title="Export clean 9-column marks CSV">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-            Export CSV
-          </button>
+          <div class="export-dropdown-wrap" id="exportDropdownWrap">
+            <button type="button" id="btnExportDropdownToggle" class="btn btn-emerald-soft" aria-haspopup="true" aria-expanded="false" title="Export Marks &amp; CO Attainment in CSV, Excel, or PDF">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              Export / Download
+              <span class="dropdown-caret">&#9662;</span>
+            </button>
+            <div id="exportDropdownMenu" class="export-dropdown-menu" style="display: none;" role="menu">
+              <div class="export-menu-group-label">Marks Files</div>
+              <button type="button" id="btnExportCsv" class="export-menu-item" role="menuitem">
+                <span>Marks CSV (.csv)</span>
+                <span class="export-fmt-badge">CSV</span>
+              </button>
+              <button type="button" id="btnExportMarksXlsx" class="export-menu-item" role="menuitem">
+                <span>Marks Register (.xlsx)</span>
+                <span class="export-fmt-badge">XLSX</span>
+              </button>
+              <button type="button" id="btnExportMarksPdf" class="export-menu-item" role="menuitem">
+                <span>Marks Register Report (.pdf)</span>
+                <span class="export-fmt-badge">PDF</span>
+              </button>
+              <button type="button" id="btnExportSheetsPdf" class="export-menu-item" role="menuitem">
+                <span>Scanned Cover Sheets Binder (.pdf)</span>
+                <span class="export-fmt-badge">PDF</span>
+              </button>
+              <div class="export-menu-divider"></div>
+              <div class="export-menu-group-label">CO Attainment Files</div>
+              <button type="button" id="btnExportCoXlsx" class="export-menu-item" role="menuitem">
+                <span>CO Attainment Workbook (.xlsx)</span>
+                <span class="export-fmt-badge">XLSX</span>
+              </button>
+              <button type="button" id="btnExportCoCsv" class="export-menu-item" role="menuitem">
+                <span>CO Summary &amp; Breakdown (.csv)</span>
+                <span class="export-fmt-badge">CSV</span>
+              </button>
+              <button type="button" id="btnExportCoPdf" class="export-menu-item" role="menuitem">
+                <span>CO Attainment Report (.pdf)</span>
+                <span class="export-fmt-badge">PDF</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
       <!-- Diagnostic Alerts (Consensus / Duplicates / Roster) -->
       <div class="alert-container no-print" id="alertContainer"></div>
 
-      <!-- MERN 6-Card Aggregate Metrics Grid -->
-      <div class="metric-cards-6 no-print">
+      <!-- 4-Card Aggregate Metrics Grid -->
+      <div class="metric-cards-4 no-print">
         <button class="metric-card active" data-filter="ALL">
           <span class="metric-label text-slate">Total Sheets</span>
           <span class="metric-num text-slate-900" id="countTotal">0</span>
@@ -282,14 +329,6 @@
           <span class="metric-label text-orange">Rescan Required</span>
           <span class="metric-num text-orange" id="countRescan">0</span>
         </button>
-        <div class="metric-card metric-static">
-          <span class="metric-label text-indigo">Average Total</span>
-          <span class="metric-num text-indigo" id="countAvgTotal">--</span>
-        </div>
-        <div class="metric-card metric-static">
-          <span class="metric-label text-purple">Avg OCR Conf</span>
-          <span class="metric-num text-purple" id="countAvgConf">--%</span>
-        </div>
       </div>
 
       <!-- Missing Roster Collapsible Box -->
@@ -408,7 +447,7 @@
                 <th style="min-width: 112px;" class="sortable-th" data-sort="marks">Total &amp; Sum <span class="sort-indicator"></span></th>
                 <th class="no-print sortable-th" style="width: 112px;" data-sort="status">Status <span class="sort-indicator"></span></th>
                 <th>Diagnostics / Notes</th>
-                <th style="width: 120px; text-align: right;" class="no-print">Action</th>
+                <th style="min-width: 175px; text-align: right;" class="no-print">Action</th>
               </tr>
             </thead>
             <tbody id="reviewTableBody"></tbody>
@@ -535,39 +574,43 @@
             </div>
 
             <div class="field-edit-group mt-3">
-              <label>Question Marks (Q1 – Q5)</label>
+              <div class="qmarks-header-row">
+                <label style="margin-bottom: 0;">Question Marks (Q1 – Q5)</label>
+                <span id="inspectorSumStatusBadge" class="sum-header-badge sum-unavailable font-mono">Sum -- &bull; UNAVAILABLE</span>
+              </div>
               <div class="qmarks-grid-inspector">
-                <div class="qmark-box">
+                <div class="qmark-box" data-qcol="1">
                   <span class="qmark-box-lbl">Q1</span>
-                  <input type="number" id="editQ1" class="form-input mono qmark-box-input" min="0" max="70" step="0.5" placeholder="-" />
+                  <input type="number" id="editQ1" class="form-input mono qmark-box-input" min="0" max="14" step="0.5" placeholder="-" />
                   <span id="rawQ1Text" class="qmark-box-hint">--</span>
+                  <div id="sugQ1" class="qmark-col-sugs" style="display: none;"></div>
                 </div>
-                <div class="qmark-box">
+                <div class="qmark-box" data-qcol="2">
                   <span class="qmark-box-lbl">Q2</span>
-                  <input type="number" id="editQ2" class="form-input mono qmark-box-input" min="0" max="70" step="0.5" placeholder="-" />
+                  <input type="number" id="editQ2" class="form-input mono qmark-box-input" min="0" max="14" step="0.5" placeholder="-" />
                   <span id="rawQ2Text" class="qmark-box-hint">--</span>
+                  <div id="sugQ2" class="qmark-col-sugs" style="display: none;"></div>
                 </div>
-                <div class="qmark-box">
+                <div class="qmark-box" data-qcol="3">
                   <span class="qmark-box-lbl">Q3</span>
-                  <input type="number" id="editQ3" class="form-input mono qmark-box-input" min="0" max="70" step="0.5" placeholder="-" />
+                  <input type="number" id="editQ3" class="form-input mono qmark-box-input" min="0" max="14" step="0.5" placeholder="-" />
                   <span id="rawQ3Text" class="qmark-box-hint">--</span>
+                  <div id="sugQ3" class="qmark-col-sugs" style="display: none;"></div>
                 </div>
-                <div class="qmark-box">
+                <div class="qmark-box" data-qcol="4">
                   <span class="qmark-box-lbl">Q4</span>
-                  <input type="number" id="editQ4" class="form-input mono qmark-box-input" min="0" max="70" step="0.5" placeholder="-" />
+                  <input type="number" id="editQ4" class="form-input mono qmark-box-input" min="0" max="14" step="0.5" placeholder="-" />
                   <span id="rawQ4Text" class="qmark-box-hint">--</span>
+                  <div id="sugQ4" class="qmark-col-sugs" style="display: none;"></div>
                 </div>
-                <div class="qmark-box">
+                <div class="qmark-box" data-qcol="5">
                   <span class="qmark-box-lbl">Q5</span>
-                  <input type="number" id="editQ5" class="form-input mono qmark-box-input" min="0" max="70" step="0.5" placeholder="-" />
+                  <input type="number" id="editQ5" class="form-input mono qmark-box-input" min="0" max="14" step="0.5" placeholder="-" />
                   <span id="rawQ5Text" class="qmark-box-hint">--</span>
+                  <div id="sugQ5" class="qmark-col-sugs" style="display: none;"></div>
                 </div>
               </div>
               <div id="qMarksSuggestions" class="suggestion-row" style="display: none;"></div>
-              <div id="inspectorSumBox" class="sum-agreement-box sum-unavailable mt-2">
-                <span>Sum Q1..Q5: <strong id="inspectorQSum" class="font-mono">--</strong></span>
-                <span id="inspectorSumStatus" class="sum-status-label font-mono">--</span>
-              </div>
             </div>
 
             <div class="field-edit-group mt-3">
@@ -578,11 +621,11 @@
 
           <div class="inspector-actions">
             <div class="inspector-action-row">
-              <button id="btnSaveNextFlagged" class="btn btn-primary" style="flex: 1;" title="Shortcut: Ctrl+Enter">Save &amp; Next Flagged</button>
-              <button id="btnSaveInspector" class="btn btn-secondary" title="Save and step to next sheet">Save &amp; Next</button>
+              <button id="btnSaveNextFlagged" type="button" class="btn btn-status-action btn-status-ok" title="Shortcut: Ctrl+Enter">Status: OK (Save)</button>
+              <button id="btnSaveInspector" type="button" class="btn btn-secondary" title="Save and step to next sheet">Save &amp; Next</button>
               <button id="btnDeleteSheetInspector" type="button" class="btn btn-danger-outline" title="Remove this sheet from the batch">Delete</button>
             </div>
-            <div class="shortcut-hint-line">Ctrl+Enter Save &amp; Next Flagged &bull; Alt+&larr;/&rarr; Prev/Next &bull; +/-/0 Zoom &bull; Esc Close</div>
+            <div class="shortcut-hint-line">Ctrl+Enter Confirm &amp; Next Flagged &bull; Alt+&larr;/&rarr; Prev/Next &bull; Ctrl+Scroll/Pinch or +/-/0 Zoom &bull; Esc Close</div>
           </div>
         </div>
       </div>
@@ -608,9 +651,30 @@
     </div>
   </div>
 
+  <!-- ========================================== -->
+  <!-- MODAL: RELEASE NOTES & SAFE SELF-UPDATE    -->
+  <!-- ========================================== -->
+  <div id="releaseNotesModal" class="modal-overlay no-print" style="display: none;">
+    <div class="modal-dialog modal-dialog-sm">
+      <div class="modal-header">
+        <h3 id="releaseNotesTitle">ExamScan Update Available</h3>
+        <button class="btn-close" id="btnCloseReleaseNotes">&times;</button>
+      </div>
+      <div class="modal-body" style="display:block; padding:1.25rem;">
+        <p id="releaseNotesVersionMeta" class="text-muted" style="margin-bottom:0.75rem;">Version details</p>
+        <ul id="releaseNotesList" class="release-notes-list"></ul>
+        <div id="releaseUpdateStateBox" class="release-update-state" style="display:none;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="btnReleaseSkipVersion">Skip This Version</button>
+        <button type="button" class="btn btn-primary" id="btnReleaseInstallNow">Download &amp; Install Update</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Notification Toast Container -->
   <div id="toastContainer" class="toast-container no-print"></div>
 
-  <script src="app.js?v=2.2.0"></script>
+  <script src="app.js?v=2.3.0"></script>
 </body>
 </html>

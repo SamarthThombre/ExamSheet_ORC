@@ -83,9 +83,15 @@ def test_parse_total_marks_empty_and_non_numeric():
 # 2. FORMAT A EXTRACTION ON 3 SAMPLE TUNE SHEETS
 # -----------------------------------------------------------------------------
 def test_format_a_total_marks_extraction():
-    pipeline = get_pipeline()
-    with open(PROJECT_ROOT / "data" / "splits" / "benchmark_a_splits.json") as f:
+    splits_path = PROJECT_ROOT / "data" / "splits" / "benchmark_a_splits.json"
+    if not splits_path.exists():
+        pytest.skip("data/ benchmark splits unavailable in CI")
+    with open(splits_path) as f:
         tune_a = json.load(f)["tune_images"][:3]
+    if not all((PROJECT_ROOT / "data" / "raw" / "images" / fn).exists() for fn in tune_a):
+        pytest.skip("data/raw/images benchmark sheets unavailable in CI")
+
+    pipeline = get_pipeline()
 
     for fn in tune_a:
         img_p = PROJECT_ROOT / "data" / "raw" / "images" / fn
@@ -112,9 +118,15 @@ def test_format_a_total_marks_extraction():
 # 3. FORMAT B EXTRACTION ON 3 SAMPLE TUNE SHEETS
 # -----------------------------------------------------------------------------
 def test_format_b_total_marks_extraction():
-    pipeline = get_pipeline()
-    with open(PROJECT_ROOT / "data" / "splits" / "benchmark_b_splits.json") as f:
+    splits_path = PROJECT_ROOT / "data" / "splits" / "benchmark_b_splits.json"
+    if not splits_path.exists():
+        pytest.skip("data/ benchmark splits unavailable in CI")
+    with open(splits_path) as f:
         tune_b = json.load(f)["tune_images"][:3]
+    if not all((PROJECT_ROOT / "data" / "data_v2_images" / fn).exists() for fn in tune_b):
+        pytest.skip("data/data_v2_images benchmark sheets unavailable in CI")
+
+    pipeline = get_pipeline()
 
     for fn in tune_b:
         img_p = PROJECT_ROOT / "data" / "data_v2_images" / fn
@@ -140,10 +152,16 @@ def test_format_b_total_marks_extraction():
 # 4. API INTEGRATION & BACKWARD COMPATIBILITY
 # -----------------------------------------------------------------------------
 def test_api_v2_predict_includes_total_marks():
-    client = TestClient(app)
-    with open(PROJECT_ROOT / "data" / "splits" / "benchmark_a_splits.json") as f:
+    splits_path = PROJECT_ROOT / "data" / "splits" / "benchmark_a_splits.json"
+    if not splits_path.exists():
+        pytest.skip("data/ benchmark splits unavailable in CI")
+    with open(splits_path) as f:
         fn = json.load(f)["tune_images"][0]
     img_p = PROJECT_ROOT / "data" / "raw" / "images" / fn
+    if not img_p.exists():
+        pytest.skip("data/raw/images benchmark sheet unavailable in CI")
+
+    client = TestClient(app)
 
     with open(img_p, "rb") as f:
         content = f.read()

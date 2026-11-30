@@ -35,8 +35,10 @@ def _load_module(name: str, path: Path):
 
 
 def test_predict_returns_field_boxes():
-    client = TestClient(app)
     sample = PROJECT_ROOT / "data" / "page_000004.png"
+    if not sample.exists():
+        pytest.skip("data/ benchmark sheets unavailable in CI")
+    client = TestClient(app)
     with sample.open("rb") as fp:
         resp = client.post(
             "/v2/predict?extract_total_marks=true&extract_question_marks=true",
@@ -245,20 +247,123 @@ def test_win_tray_and_launcher_stdio():
 def test_frontend_mern_co_boxes_and_layout():
     html = (PROJECT_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
     css = (PROJECT_ROOT / "frontend" / "styles.css").read_text(encoding="utf-8")
+    ver = (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
     for marker in [
-        'href="styles.css?v=2.2.0"',
-        'src="app.js?v=2.2.0"',
+        f'href="styles.css?v={ver}"',
+        f'src="app.js?v={ver}"',
+        "metric-cards-4",
+        "exportDropdownWrap",
+        "btnExportDropdownToggle",
+        "exportDropdownMenu",
+        "btnExportMarksXlsx",
+        "btnExportMarksPdf",
+        "btnExportSheetsPdf",
+        "btnExportCoCsv",
+        "btnExportCoPdf",
+        "inspectorSumStatusBadge",
+        "sugQ1",
+        "sugQ5",
         "coCardGrid",
         "coOverallLevelBadge",
         "coSettingsModal",
         "btnOpenCoSettings",
         "btnStudentListInfo",
-        "countAvgTotal",
-        "countAvgConf",
         "inputNewCoMaxMarks",
         "coModalQuestionsGrid",
     ]:
-        assert marker in html, f"frontend/index.html missing MERN UI element: {marker}"
+        assert marker in html, f"frontend/index.html missing UX element: {marker}"
 
-    for css_cls in [".co-boxes-grid", ".co-box-card", ".metric-cards-6", ".qmarks-inline-grid", ".status-chip"]:
-        assert css_cls in css, f"frontend/styles.css missing MERN style: {css_cls}"
+    for removed in ["countAvgTotal", "countAvgConf", "inspectorSumBox"]:
+        assert removed not in html, f"frontend/index.html still contains removed element: {removed}"
+
+    for css_cls in [
+        ".co-boxes-grid",
+        ".co-box-card",
+        ".metric-cards-4",
+        ".qmarks-inline-grid",
+        ".status-chip",
+        ".export-dropdown-menu",
+        ".sum-header-badge",
+        ".btn-status-ok",
+        ".btn-status-danger",
+        ".reason-verified",
+        ".q-input-invalid",
+    ]:
+        assert css_cls in css, f"frontend/styles.css missing style: {css_cls}"
+
+
+def test_v230_export_builders_and_q_validation():
+    import io
+    import shutil
+    import subprocess
+    import zipfile
+    import cv2
+    import numpy as np
+
+    if shutil.which("node") is None:
+        pytest.skip("Node.js unavailable in environment")
+
+    # Build tiny valid JPEG bytes to test cover sheet binder PDF offline
+    img = np.full((120, 90, 3), 240, dtype=np.uint8)
+    ok, enc = cv2.imencode(".jpg", img)
+    assert ok
+    jpg_b64 = __import__("base64").b64encode(enc.tobytes()).decode("ascii")
+
+    app_js = (PROJECT_ROOT / "frontend" / "app.js").as_posix()
+    node_script = f"""
+const app = require({json.dumps(app_js)});
+const assert = require('assert');
+
+assert.strictEqual(app.sanitizeAndValidateQMark('14').valid, true);
+assert.strictEqual(app.sanitizeAndValidateQMark('').valid, true);
+assert.strictEqual(app.sanitizeAndValidateQMark('14.5').valid, false);
+assert.strictEqual(app.sanitizeAndValidateQMark('-0.5').valid, false);
+
+const sheets = [
+  {{
+    id: 1,
+    filename: 'p1.jpg',
+    final_enrolment: '0801CA251001',
+    final_total_marks: 54,
+    q1: 12, q2: 11.5, q3: 11.5, q4: 13, q5: 5.5,
+    is_confirmed: true, needs_review: false, rescan_recommended: false
+  }}
+];
+const roster = {{ '0801CA251001': {{ roll: '0801CA251001', name: 'Test Student', email: 't@example.edu' }} }};
+const cfg = app.normalizeCoConfig({{}});
+
+const marksXlsx = app.buildMarksWorkbookXlsx(sheets, 'CT10718', roster, 'MidSem');
+const coCsv = app.buildCoAttainmentCsv(sheets, 'CT10718', roster, cfg, 'MidSem');
+const marksPdf = app.buildMarksReportPdf(sheets, 'CT10718', roster, 'MidSem');
+const coPdf = app.buildCoReportPdf(sheets, 'CT10718', roster, cfg, 'MidSem');
+const jpgBytes = Uint8Array.from(Buffer.from({json.dumps(jpg_b64)}, 'base64'));
+const binderPdf = app.buildCoverSheetBinderPdf([{{ filename: 'p1.jpg', roll: '0801CA251001', total: 54, jpegBytes: jpgBytes }}], 'MidSem', 'CT10718');
+
+process.stdout.write(JSON.stringify({{
+  marksXlsxB64: Buffer.from(marksXlsx).toString('base64'),
+  coCsv,
+  marksPdfB64: Buffer.from(marksPdf).toString('base64'),
+  coPdfB64: Buffer.from(coPdf).toString('base64'),
+  binderPdfB64: Buffer.from(binderPdf).toString('base64')
+}}));
+"""
+    res = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Node script failed: {res.stderr}"
+    out = json.loads(res.stdout)
+
+    xlsx_bytes = __import__("base64").b64decode(out["marksXlsxB64"])
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
+        assert "xl/worksheets/sheet1.xml" in zf.namelist()
+        xml_text = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        assert "0801CA251001" in xml_text and "Test Student" in xml_text
+
+    assert "CO1" in out["coCsv"] and "0801CA251001" in out["coCsv"]
+
+    for key in ("marksPdfB64", "coPdfB64", "binderPdfB64"):
+        pdf_raw = __import__("base64").b64decode(out[key])
+        assert pdf_raw.startswith(b"%PDF-1.4")
+        assert b"xref" in pdf_raw
+        assert pdf_raw.rstrip().endswith(b"%%EOF")
+    binder_raw = __import__("base64").b64decode(out["binderPdfB64"])
+    assert b"/DCTDecode" in binder_raw
+

@@ -15,22 +15,28 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-import pandas as pd
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_sealed_single_run_and_scoring_on_mock_tune():
+    sheets_a = ["page_000009.png", "page_000013.png", "page_000014.png"]
+    sheets_b = ["page_000001.png", "page_000017.png"]
+    for fn in sheets_a:
+        if not (ROOT / "data" / fn).exists():
+            pytest.skip("data/ benchmark sheets unavailable in CI")
+    for fn in sheets_b:
+        if not (ROOT / "data" / "data_v2_images" / fn).exists():
+            pytest.skip("data/data_v2_images benchmark sheets unavailable in CI")
+
+    import pandas as pd
+
     mock_dir = ROOT / "experiments" / "m8" / "mock_sealed_run"
     img_dir = mock_dir / "images"
     if mock_dir.exists():
         shutil.rmtree(mock_dir)
     img_dir.mkdir(parents=True, exist_ok=True)
-
-    # Copy 5 tune sheets
-    sheets_a = ["page_000009.png", "page_000013.png", "page_000014.png"]
-    sheets_b = ["page_000001.png", "page_000017.png"]
 
     for fn in sheets_a:
         shutil.copy2(ROOT / "data" / fn, img_dir / fn)

@@ -1,0 +1,521 @@
+"""
+packaging/updater.py:
+Air-gap-respecting update checker and safe self-upgrade orchestrator for
+ExamScan Desktop. Lives exclusively under packaging/ (never imported by app/
+or ocr_v2/) so server routes remain 100% zero-outbound-network.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+LATEST_JSON_URL = "https://github.com/SamarthThombre/ExamSheet_ORC/releases/latest/download/latest.json"
+_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$")
+
+
+def get_state_dir() -> Path:
+    override = os.environ.get("EXAMSCAN_STATE_DIR", "").strip()
+    if override:
+        p = Path(override)
+    elif os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        p = Path(local_app) / "ExamScan"
+    else:
+        p = Path.home() / ".local" / "share" / "ExamScan"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def get_status_path() -> Path:
+    return get_state_dir() / "update_status.json"
+
+
+def get_prefs_path() -> Path:
+    return get_state_dir() / "update_prefs.json"
+
+
+def get_command_path() -> Path:
+    return get_state_dir() / "update_command.json"
+
+
+def get_updates_dir() -> Path:
+    d = get_state_dir() / "updates"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def parse_semver(version_str: str) -> tuple[int, int, int, int, tuple]:
+    """
+    Parse semantic version into a comparable tuple.
+    Stable releases rank higher than prereleases of the same X.Y.Z.
+    """
+    m = _SEMVER_RE.match((version_str or "").strip())
+    if not m:
+        raise ValueError(f"Invalid semantic version: {version_str!r}")
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    pre_raw = m.group(4)
+    if not pre_raw:
+        return (major, minor, patch, 1, ())
+    pre_parts = tuple(int(tok) if tok.isdigit() else tok for tok in pre_raw.split("."))
+    return (major, minor, patch, 0, pre_parts)
+
+
+def is_newer_version(candidate: str, current: str) -> bool:
+    try:
+        cand_t = parse_semver(candidate)
+        curr_t = parse_semver(current)
+    except ValueError:
+        return False
+    # Compare core + release stability flag first, then pre-release parts cleanly
+    if cand_t[:4] != curr_t[:4]:
+        return cand_t[:4] > curr_t[:4]
+    if cand_t[4] == curr_t[4]:
+        return False
+    for a, b in zip(cand_t[4], curr_t[4]):
+        if type(a) is type(b):
+            if a != b:
+                return a > b
+        else:
+            # Numeric identifiers always sort lower than non-numeric per SemVer 2.0
+            return isinstance(b, int)
+    return len(cand_t[4]) > len(curr_t[4])
+
+
+def _read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    if not path.exists():
+        return dict(default)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else dict(default)
+    except Exception:
+        return dict(default)
+
+
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_prefs() -> dict[str, Any]:
+    return _read_json(
+        get_prefs_path(),
+        {"skipped_version": None, "dismissed_version": None, "auto_check": True},
+    )
+
+
+def save_prefs(prefs: dict[str, Any]) -> None:
+    _write_json(get_prefs_path(), prefs)
+
+
+def load_status(current_version: str = "0.0.0") -> dict[str, Any]:
+    default = {
+        "checked_at": None,
+        "current_version": current_version,
+        "latest_version": None,
+        "tag": None,
+        "update_available": False,
+        "installer_url": None,
+        "installer_filename": None,
+        "sha256": None,
+        "size_bytes": None,
+        "release_notes": [],
+        "download_state": "idle",
+        "downloaded_installer": None,
+        "error": None,
+    }
+    data = _read_json(get_status_path(), default)
+    if current_version and current_version != "0.0.0":
+        data["current_version"] = current_version
+    return data
+
+
+def save_status(status: dict[str, Any]) -> None:
+    _write_json(get_status_path(), status)
+
+
+def is_update_check_disabled() -> bool:
+    if os.environ.get("EXAMSCAN_DISABLE_UPDATE_CHECK", "").lower() in {"1", "true", "yes"}:
+        return True
+    prefs = load_prefs()
+    return prefs.get("auto_check") is False
+
+
+def _validate_download_url(url: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme == "https" and parsed.netloc:
+        return
+    if parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}:
+        return
+    raise ValueError(f"Unsupported or insecure update URL: {url!r}")
+
+
+def check_for_updates(
+    current_version: str,
+    url: Optional[str] = None,
+    timeout: float = 2.5,
+    force: bool = False,
+) -> dict[str, Any]:
+    """
+    Checks GitHub Release `latest.json` once and persists `update_status.json`.
+    Fails silently on offline networks so offline schools experience zero delay.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    prefs = load_prefs()
+
+    if not force and is_update_check_disabled():
+        status = load_status(current_version)
+        status.update(
+            {
+                "checked_at": now_iso,
+                "current_version": current_version,
+                "update_available": False,
+                "download_state": "disabled",
+                "error": None,
+            }
+        )
+        save_status(status)
+        return status
+
+    target_url = (url or os.environ.get("EXAMSCAN_UPDATE_URL") or LATEST_JSON_URL).strip()
+    status = load_status(current_version)
+    try:
+        _validate_download_url(target_url)
+        req = urllib.request.Request(
+            target_url,
+            headers={"User-Agent": f"ExamScanDesktop/{current_version}"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                raise RuntimeError(f"HTTP {resp.status}")
+            raw_text = resp.read().decode("utf-8")
+        meta = json.loads(raw_text)
+        if not isinstance(meta, dict):
+            raise ValueError("Malformed latest.json payload")
+
+        win_meta = ((meta.get("platforms") or {}).get("windows") or {})
+        latest_ver = str(meta.get("version") or "").strip().lstrip("v")
+        installer_url = str(win_meta.get("url") or meta.get("installer_url") or "").strip()
+        installer_fn = str(
+            win_meta.get("filename")
+            or meta.get("installer_filename")
+            or f"ExamScanSetup-{latest_ver}.exe"
+        ).strip()
+        sha256_val = str(win_meta.get("sha256") or meta.get("sha256") or "").strip().lower()
+        size_bytes = win_meta.get("size_bytes") or meta.get("size_bytes")
+        notes = meta.get("release_notes") or []
+        if not isinstance(notes, list):
+            notes = [str(notes)]
+
+        newer = is_newer_version(latest_ver, current_version)
+        skipped = prefs.get("skipped_version") == latest_ver
+        downloaded_path = get_updates_dir() / installer_fn
+        already_downloaded = (
+            newer
+            and downloaded_path.is_file()
+            and sha256_val
+            and sha256_file(downloaded_path).lower() == sha256_val
+        )
+
+        status.update(
+            {
+                "checked_at": now_iso,
+                "current_version": current_version,
+                "latest_version": latest_ver or None,
+                "tag": str(meta.get("tag") or f"v{latest_ver}"),
+                "update_available": bool(newer and not skipped),
+                "installer_url": installer_url or None,
+                "installer_filename": installer_fn or None,
+                "sha256": sha256_val or None,
+                "size_bytes": int(size_bytes) if size_bytes is not None else None,
+                "release_notes": [str(n) for n in notes],
+                "download_state": (
+                    "ready_to_install"
+                    if already_downloaded
+                    else ("idle" if newer else "up_to_date")
+                ),
+                "downloaded_installer": str(downloaded_path) if already_downloaded else None,
+                "error": None,
+            }
+        )
+        save_status(status)
+        return status
+    except Exception as exc:
+        status.update(
+            {
+                "checked_at": now_iso,
+                "current_version": current_version,
+                "download_state": "offline",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+        save_status(status)
+        return status
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download_and_verify_installer(
+    meta: dict[str, Any],
+    timeout: float = 120.0,
+) -> Path:
+    """
+    Downloads the installer `.exe` and verifies its SHA-256 digest before returning.
+    Deletes corrupt/tampered downloads immediately.
+    """
+    installer_url = str(meta.get("installer_url") or "").strip()
+    expected_sha = str(meta.get("sha256") or "").strip().lower()
+    filename = Path(str(meta.get("installer_filename") or "ExamScanSetup.exe")).name
+    if not installer_url:
+        raise ValueError("Missing installer_url in update metadata.")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        raise ValueError("Missing or malformed SHA-256 checksum in update metadata.")
+
+    _validate_download_url(installer_url)
+    dest_dir = get_updates_dir()
+    final_path = dest_dir / filename
+    part_path = dest_dir / f"{filename}.part"
+
+    status = load_status(str(meta.get("current_version") or "0.0.0"))
+    status.update({"download_state": "downloading", "error": None})
+    save_status(status)
+
+    if final_path.is_file() and sha256_file(final_path).lower() == expected_sha:
+        status.update({"download_state": "ready_to_install", "downloaded_installer": str(final_path)})
+        save_status(status)
+        return final_path
+
+    hasher = hashlib.sha256()
+    try:
+        req = urllib.request.Request(
+            installer_url,
+            headers={"User-Agent": f"ExamScanDesktop/{status.get('current_version', '0.0.0')}"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                raise RuntimeError(f"HTTP {resp.status} while downloading installer")
+            with open(part_path, "wb") as out:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    hasher.update(chunk)
+                    out.write(chunk)
+
+        actual_sha = hasher.hexdigest().lower()
+        if actual_sha != expected_sha:
+            part_path.unlink(missing_ok=True)
+            raise ValueError(
+                f"SHA-256 verification failed for {filename}: expected {expected_sha}, got {actual_sha}"
+            )
+
+        shutil.move(str(part_path), str(final_path))
+        status.update(
+            {
+                "download_state": "ready_to_install",
+                "downloaded_installer": str(final_path),
+                "error": None,
+            }
+        )
+        save_status(status)
+        return final_path
+    except Exception as exc:
+        part_path.unlink(missing_ok=True)
+        status.update({"download_state": "error", "error": str(exc)})
+        save_status(status)
+        raise
+
+
+def _query_local_json(url: str, headers: Optional[dict[str, str]] = None, method: str = "GET", timeout: float = 3.0) -> dict[str, Any]:
+    req = urllib.request.Request(url, method=method, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def build_upgrade_helper_script(
+    installer_path: Path,
+    wait_pid: int,
+    relaunch_exe: Optional[Path] = None,
+) -> str:
+    """Builds a detached PowerShell upgrade script that waits for exit, installs silently, and relaunches."""
+    inst_escaped = str(installer_path).replace("'", "''")
+    relaunch_block = ""
+    if relaunch_exe is not None:
+        exe_escaped = str(relaunch_exe).replace("'", "''")
+        relaunch_block = f"""
+if (Test-Path '{exe_escaped}') {{
+  Start-Process -FilePath '{exe_escaped}'
+}}
+"""
+    return f"""$ErrorActionPreference = 'SilentlyContinue'
+$targetPid = {int(wait_pid)}
+for ($i = 0; $i -lt 60; $i++) {{
+  $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+  if (-not $p) {{ break }}
+  Start-Sleep -Milliseconds 500
+}}
+$proc = Start-Process -FilePath '{inst_escaped}' -ArgumentList '/SILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
+{relaunch_block}
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+"""
+
+
+def trigger_safe_self_upgrade(
+    installer_path: Path,
+    api_base_url: str,
+    api_key: str,
+    expected_sha256: Optional[str] = None,
+    pid: Optional[int] = None,
+    relaunch_exe: Optional[Path] = None,
+    request_stop_fn: Optional[Callable[[], None]] = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """
+    Safely drains active jobs, stops the running server so DB/ONNX files unlock,
+    and spawns the silent installer upgrade + relaunch helper.
+    """
+    base = api_base_url.rstrip("/")
+    status_info = _query_local_json(f"{base}/v2/system/update-status", timeout=3.0)
+    active_jobs = int(status_info.get("active_jobs", 0))
+    if active_jobs > 0:
+        raise RuntimeError(f"Cannot install update while {active_jobs} OCR job(s) are active.")
+
+    if not installer_path.is_file():
+        raise FileNotFoundError(f"Verified installer not found: {installer_path}")
+
+    if expected_sha256:
+        actual = sha256_file(installer_path).lower()
+        if actual != expected_sha256.strip().lower():
+            raise ValueError("Installer SHA-256 check failed immediately prior to execution.")
+
+    status = load_status(str(status_info.get("current_version") or "0.0.0"))
+    status.update({"download_state": "installing", "error": None})
+    save_status(status)
+
+    script_text = build_upgrade_helper_script(
+        installer_path=installer_path,
+        wait_pid=pid if pid is not None else os.getpid(),
+        relaunch_exe=relaunch_exe,
+    )
+    helper_path = Path(tempfile.gettempdir()) / f"examscan_upgrade_{os.getpid()}.ps1"
+    helper_path.write_text(script_text, encoding="utf-8")
+
+    # Drain fastAPI job worker before stopping uvicorn
+    try:
+        _query_local_json(
+            f"{base}/v2/jobs/drain-shutdown",
+            headers={"X-API-Key": api_key},
+            method="POST",
+            timeout=5.0,
+        )
+    except Exception:
+        pass
+
+    if not dry_run and os.name == "nt":
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+        subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                str(helper_path),
+            ],
+            creationflags=creationflags,
+            close_fds=True,
+        )
+
+    if request_stop_fn is not None:
+        request_stop_fn()
+
+    return {"launched": not dry_run, "helper_script": str(helper_path), "installer_path": str(installer_path)}
+
+
+def process_pending_update_command(
+    current_version: str,
+    api_base_url: str,
+    api_key: str,
+    relaunch_exe: Optional[Path] = None,
+    request_stop_fn: Optional[Callable[[], None]] = None,
+    notify_fn: Optional[Callable[[str, str], None]] = None,
+    dry_run: bool = False,
+) -> Optional[dict[str, Any]]:
+    """
+    Consumes update_command.json written by FastAPI UI actions and performs
+    network check / download / safe upgrade outside app/.
+    """
+    cmd_path = get_command_path()
+    if not cmd_path.exists():
+        return None
+    cmd = _read_json(cmd_path, {})
+    try:
+        cmd_path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+    action = str(cmd.get("action") or "").strip().lower()
+    if action == "check":
+        res = check_for_updates(current_version=current_version, force=True)
+        if notify_fn:
+            if res.get("update_available"):
+                notify_fn(
+                    "ExamScan Update Available",
+                    f"Version {res.get('latest_version')} is ready to install.",
+                )
+            elif res.get("download_state") == "offline":
+                notify_fn("Update Check Offline", "Could not reach GitHub Releases while offline.")
+            else:
+                notify_fn("ExamScan Up to Date", f"You are running the latest version ({current_version}).")
+        return res
+
+    if action == "install":
+        status = check_for_updates(current_version=current_version, force=True)
+        if not status.get("installer_url"):
+            status.update({"download_state": "error", "error": "No newer release installer available."})
+            save_status(status)
+            if notify_fn:
+                notify_fn("ExamScan Update", "No newer release installer was found.")
+            return status
+        try:
+            inst_path = download_and_verify_installer(status)
+            trigger_safe_self_upgrade(
+                installer_path=inst_path,
+                api_base_url=cmd.get("api_base_url") or api_base_url,
+                api_key=api_key,
+                expected_sha256=status.get("sha256"),
+                relaunch_exe=relaunch_exe,
+                request_stop_fn=request_stop_fn,
+                dry_run=dry_run,
+            )
+            return load_status(current_version)
+        except Exception as exc:
+            st = load_status(current_version)
+            st.update({"download_state": "error", "error": str(exc)})
+            save_status(st)
+            if notify_fn:
+                notify_fn("ExamScan Update Failed", str(exc))
+            return st
+
+    return None

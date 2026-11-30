@@ -13,6 +13,8 @@ datas = [
     (str(ROOT / "ocr_v2" / "assets"), "ocr_v2/assets"),
     (str(ROOT / "ocr_v2" / "templates"), "ocr_v2/templates"),
     (str(ROOT / "packaging" / "examscan.ico"), "packaging"),
+    (str(ROOT / "packaging" / "win_tray.py"), "packaging"),
+    (str(ROOT / "packaging" / "updater.py"), "packaging"),
     # Production UI assets only (exclude dev labeler, test PDFs, serve.py)
     (str(ROOT / "frontend" / "index.html"), "frontend"),
     (str(ROOT / "frontend" / "app.js"), "frontend"),

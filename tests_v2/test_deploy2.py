@@ -123,13 +123,12 @@ def test_auth_keys_stored_hashed_no_plaintext():
                 assert str(cell) != raw_key, f"Found raw plaintext API key in database cell: {cell}"
 
 
-def test_auth_cross_key_job_isolation():
+def test_auth_cross_key_job_isolation(synthetic_sheet_bytes):
     """Another key's job returns 403 Forbidden or 404 Not Found."""
     key_alice = create_new_key(KeyCreateRequest(name="Alice", role="user")).api_key
     key_bob = create_new_key(KeyCreateRequest(name="Bob", role="user")).api_key
 
-    sample_img = PROJECT_ROOT / "data" / "page_000001.png"
-    img_bytes = sample_img.read_bytes()
+    img_bytes = synthetic_sheet_bytes
 
     with TestClient(app, headers={}) as client:
         # Alice creates a job
@@ -163,10 +162,9 @@ def test_auth_cross_key_job_isolation():
 # CRITERION 3: UPLOAD VALIDATION AND LIMITS
 # ==============================================================================
 
-def test_validation_wrong_content_type():
+def test_validation_wrong_content_type(synthetic_sheet_bytes):
     """Wrong content type returns 415 Unsupported Media Type."""
-    sample_img = PROJECT_ROOT / "data" / "page_000001.png"
-    img_bytes = sample_img.read_bytes()
+    img_bytes = synthetic_sheet_bytes
 
     with TestClient(app, headers={"X-API-Key": ADMIN_DEFAULT_KEY}) as client:
         resp = client.post(
@@ -232,10 +230,9 @@ def test_validation_corrupt_image():
         assert "Corrupt image payload" in resp.json()["detail"]
 
 
-def test_validation_too_many_files():
+def test_validation_too_many_files(synthetic_sheet_bytes):
     """Batch exceeding MAX_FILES_PER_JOB returns 413 Content Too Large."""
-    sample_img = PROJECT_ROOT / "data" / "page_000001.png"
-    img_bytes = sample_img.read_bytes()
+    img_bytes = synthetic_sheet_bytes
 
     # Default MAX_FILES_PER_JOB is 200; submit 201 items
     files_list = [("files", (f"sheet_{i}.jpg", img_bytes, "image/jpeg")) for i in range(settings.MAX_FILES_PER_JOB + 1)]
@@ -246,12 +243,11 @@ def test_validation_too_many_files():
         assert "exceeds limit" in resp.json()["detail"]
 
 
-def test_rate_limiting():
+def test_rate_limiting(synthetic_sheet_bytes):
     """Exceeding per-key RPM limit returns 429 Too Many Requests."""
     limited_key = create_new_key(KeyCreateRequest(name="RateLimited", role="user", rate_limit_rpm=3)).api_key
 
-    sample_img = PROJECT_ROOT / "data" / "page_000001.png"
-    img_bytes = sample_img.read_bytes()
+    img_bytes = synthetic_sheet_bytes
 
     with TestClient(app, headers={"X-API-Key": limited_key}) as client:
         for _ in range(3):
@@ -264,12 +260,11 @@ def test_rate_limiting():
         assert "Rate limit exceeded" in resp_limit.json()["detail"]
 
 
-def test_concurrent_job_cap():
+def test_concurrent_job_cap(synthetic_sheet_bytes):
     """Exceeding per-key max_concurrent_jobs returns 429 Too Many Requests."""
     capped_key = create_new_key(KeyCreateRequest(name="CappedKey", role="user", max_concurrent_jobs=1)).api_key
 
-    sample_img = PROJECT_ROOT / "data" / "page_000001.png"
-    img_bytes = sample_img.read_bytes()
+    img_bytes = synthetic_sheet_bytes
 
     with TestClient(app, headers={"X-API-Key": capped_key}) as client:
         # Submit 1 job
@@ -288,10 +283,9 @@ def test_concurrent_job_cap():
 # CRITERION 4: PRIVACY & ZERO OUTBOUND CALLS & LIFECYCLE
 # ==============================================================================
 
-def test_privacy_no_pii_in_logs_across_20_sheets(caplog):
+def test_privacy_no_pii_in_logs_across_20_sheets(caplog, synthetic_sheet_bytes):
     """Processing 20 sheets produces zero enrolment numbers, marks, subject codes, or filenames in logs."""
-    sample_img = PROJECT_ROOT / "data" / "page_000001.png"
-    img_bytes = sample_img.read_bytes()
+    img_bytes = synthetic_sheet_bytes
 
     caplog.clear()
     caplog.set_level(logging.INFO)
@@ -319,10 +313,9 @@ def test_privacy_no_pii_in_logs_across_20_sheets(caplog):
     assert "0801CA" not in all_log_text, "Found student enrolment number in server logs!"
 
 
-def test_retention_purge_and_delete_physical_files():
+def test_retention_purge_and_delete_physical_files(synthetic_sheet_bytes):
     """Purge removes backdated expired jobs and DELETE wipes physical directories."""
-    sample_img = PROJECT_ROOT / "data" / "page_000001.png"
-    img_bytes = sample_img.read_bytes()
+    img_bytes = synthetic_sheet_bytes
 
     with TestClient(app, headers={"X-API-Key": ADMIN_DEFAULT_KEY}) as client:
         # 1. Test DELETE removes physical folder

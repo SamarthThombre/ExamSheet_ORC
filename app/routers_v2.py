@@ -6,6 +6,9 @@ Provides /v2/predict and /v2/batch endpoints using ocr_v2 package.
 from typing import List, Optional, Dict, Any
 from pathlib import Path
 from dataclasses import asdict
+from datetime import datetime, timezone
+import json
+import re
 import time
 import logging
 import os
@@ -13,6 +16,7 @@ import base64
 import cv2
 
 from fastapi import APIRouter, File, UploadFile, Form, HTTPException, Depends, Request, status
+from pydantic import BaseModel
 import numpy as np
 
 from app.config import settings
@@ -1063,4 +1067,201 @@ async def convert_pdf_endpoint(
         }
     finally:
         pdf.close()
+
+
+# ==============================================================================
+# DESKTOP UPDATE STATUS & LOCAL ACTION COORDINATION (ZERO OUTBOUND NETWORK)
+# ==============================================================================
+
+_UPDATE_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$")
+
+
+def _get_update_state_dir() -> Path:
+    override = os.environ.get("EXAMSCAN_STATE_DIR", "").strip()
+    if override:
+        p = Path(override)
+    elif os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        p = Path(local_app) / "ExamScan"
+    else:
+        p = Path.home() / ".local" / "share" / "ExamScan"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _parse_semver_tuple(v: str):
+    m = _UPDATE_SEMVER_RE.match((v or "").strip())
+    if not m:
+        return None
+    pre = tuple(int(t) if t.isdigit() else t for t in m.group(4).split(".")) if m.group(4) else ()
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1, pre)
+
+
+def _is_newer_semver(candidate: Optional[str], current: Optional[str]) -> bool:
+    if not candidate or not current:
+        return False
+    ct = _parse_semver_tuple(candidate)
+    cu = _parse_semver_tuple(current)
+    if not ct or not cu:
+        return False
+    if ct[:4] != cu[:4]:
+        return ct[:4] > cu[:4]
+    if ct[4] == cu[4]:
+        return False
+    for a, b in zip(ct[4], cu[4]):
+        if type(a) is type(b):
+            if a != b:
+                return a > b
+        else:
+            return isinstance(b, int)
+    return len(ct[4]) > len(cu[4])
+
+
+def _read_local_json(path: Path, default: Dict[str, Any]) -> Dict[str, Any]:
+    if not path.exists():
+        return dict(default)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else dict(default)
+    except Exception:
+        return dict(default)
+
+
+def _write_local_json(path: Path, payload: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def _build_update_status_payload() -> Dict[str, Any]:
+    from app.jobs import job_store
+
+    state_dir = _get_update_state_dir()
+    ver_file = Path(__file__).resolve().parent.parent / "VERSION"
+    current_version = ver_file.read_text(encoding="utf-8").strip() if ver_file.exists() else settings.APP_VERSION
+
+    status_data = _read_local_json(state_dir / "update_status.json", {})
+    prefs_data = _read_local_json(
+        state_dir / "update_prefs.json",
+        {"skipped_version": None, "dismissed_version": None, "auto_check": True},
+    )
+
+    latest_version = status_data.get("latest_version")
+    newer = _is_newer_semver(latest_version, current_version)
+    skipped_ver = prefs_data.get("skipped_version")
+    dismissed_ver = prefs_data.get("dismissed_version")
+    active_jobs = job_store.list_active_count()
+    env_disabled = os.getenv("EXAMSCAN_DISABLE_UPDATE_CHECK", "").lower() in {"1", "true", "yes"}
+    auto_disabled = env_disabled or (prefs_data.get("auto_check") is False)
+
+    return {
+        "current_version": current_version,
+        "latest_version": latest_version,
+        "tag": status_data.get("tag"),
+        "update_available": bool(newer and skipped_ver != latest_version),
+        "banner_dismissed": bool(latest_version and dismissed_ver == latest_version),
+        "skipped_version": skipped_ver,
+        "dismissed_version": dismissed_ver,
+        "release_notes": status_data.get("release_notes") or [],
+        "installer_filename": status_data.get("installer_filename"),
+        "installer_url": status_data.get("installer_url"),
+        "size_bytes": status_data.get("size_bytes"),
+        "sha256": status_data.get("sha256"),
+        "download_state": status_data.get("download_state") or ("disabled" if auto_disabled else "idle"),
+        "downloaded_installer": status_data.get("downloaded_installer"),
+        "error": status_data.get("error"),
+        "checked_at": status_data.get("checked_at"),
+        "active_jobs": active_jobs,
+        "can_install_now": active_jobs == 0,
+        "auto_check_disabled": auto_disabled,
+    }
+
+
+class UpdateActionRequest(BaseModel):
+    action: str
+    version: Optional[str] = None
+
+
+@router.get("/system/update-status", summary="Read cached local desktop update status")
+async def get_system_update_status():
+    """
+    Returns cached update availability, release notes, and active job guard
+    purely from local disk (%LOCALAPPDATA%/ExamScan). Makes zero outbound calls.
+    """
+    return _build_update_status_payload()
+
+
+@router.post("/system/update-action", summary="Record local update preference or queue desktop updater action")
+async def post_system_update_action(
+    request: Request,
+    req: UpdateActionRequest,
+    current_key: KeyInfo = Depends(get_current_key),
+):
+    """
+    Updates local user preferences ('skip', 'dismiss', 'clear_skip') or writes
+    a local desktop trigger ('check', 'install') handled by packaging/updater.py.
+    """
+    action = (req.action or "").strip().lower()
+    if action not in {"check", "install", "skip", "dismiss", "clear_skip"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported update action '{req.action}'.",
+        )
+
+    state_dir = _get_update_state_dir()
+    prefs_path = state_dir / "update_prefs.json"
+    status_path = state_dir / "update_status.json"
+    cmd_path = state_dir / "update_command.json"
+
+    prefs = _read_local_json(prefs_path, {"skipped_version": None, "dismissed_version": None, "auto_check": True})
+    st = _read_local_json(status_path, {})
+    target_ver = (req.version or st.get("latest_version") or "").strip() or None
+
+    if action == "skip":
+        prefs["skipped_version"] = target_ver
+        _write_local_json(prefs_path, prefs)
+    elif action == "dismiss":
+        prefs["dismissed_version"] = target_ver
+        _write_local_json(prefs_path, prefs)
+    elif action == "clear_skip":
+        prefs["skipped_version"] = None
+        prefs["dismissed_version"] = None
+        _write_local_json(prefs_path, prefs)
+    elif action == "check":
+        st["download_state"] = "checking"
+        st["error"] = None
+        _write_local_json(status_path, st)
+        _write_local_json(
+            cmd_path,
+            {
+                "action": "check",
+                "requested_at": datetime.now(timezone.utc).isoformat(),
+                "api_base_url": str(request.base_url).rstrip("/"),
+            },
+        )
+    elif action == "install":
+        from app.jobs import job_store
+
+        active_jobs = job_store.list_active_count()
+        if active_jobs > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot start update while {active_jobs} OCR job(s) are still processing.",
+            )
+        st["download_state"] = "downloading"
+        st["error"] = None
+        _write_local_json(status_path, st)
+        _write_local_json(
+            cmd_path,
+            {
+                "action": "install",
+                "requested_at": datetime.now(timezone.utc).isoformat(),
+                "requested_version": target_ver,
+                "api_base_url": str(request.base_url).rstrip("/"),
+            },
+        )
+
+    return {"accepted": True, "action": action, "status": _build_update_status_payload()}
+
 

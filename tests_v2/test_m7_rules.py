@@ -173,6 +173,11 @@ def test_subject_code_shape_grammar():
 
 
 def test_single_line_subject_code_crop_both_formats():
+    from pathlib import Path
+
+    if not Path("data/page_000009.png").exists() or not Path("data/data_v2_images/page_000010.png").exists():
+        pytest.skip("data/ benchmark sheets unavailable in CI")
+
     norm = PageNormaliser(1600)
     img_a = cv2.imread("data/page_000009.png")
     c_can_a, _ = norm.resize_to_canonical_width(img_a)
@@ -216,10 +221,10 @@ def test_sum_based_suggestion_parameter_free():
 
 
 def test_5_sheet_default_predict_and_rollback():
+    from pathlib import Path
     from fastapi.testclient import TestClient
     from app.main import app
 
-    client = TestClient(app)
     test_sheets = [
         ("data/page_000009.png", "page_000009.png"),
         ("data/page_000013.png", "page_000013.png"),
@@ -227,6 +232,10 @@ def test_5_sheet_default_predict_and_rollback():
         ("data/data_v2_images/page_000010.png", "page_000010.png"),
         ("data/data_v2_images/page_000012.png", "page_000012.png"),
     ]
+    if not all(Path(p).exists() for p, _ in test_sheets):
+        pytest.skip("data/ benchmark sheets unavailable in CI")
+
+    client = TestClient(app)
     expected_top_keys = {
         "filename",
         "format_id",
@@ -280,14 +289,20 @@ def test_run_v3_once_and_score_v3_on_5_tune_sheets():
     import pandas as pd
 
     ROOT = Path(__file__).resolve().parents[1]
+    sheets_a = ["page_000009.png", "page_000013.png", "page_000014.png"]
+    sheets_b = ["page_000001.png", "page_000017.png"]
+    if not all((ROOT / "data" / fn).exists() for fn in sheets_a):
+        pytest.skip("data/ benchmark sheets unavailable in CI")
+    if not all((ROOT / "data" / "data_v2_images" / fn).exists() for fn in sheets_b + ["page_000010.png"]):
+        pytest.skip("data/data_v2_images benchmark sheets unavailable in CI")
+    if not (ROOT / "data" / "canonical_labels.csv").exists() or not (ROOT / "data" / "canonical_labels_v2.csv").exists():
+        pytest.skip("data/ canonical label CSVs unavailable in CI")
+
     dry_dir = ROOT / "experiments" / "m7b" / "dry_run_5_tune"
     img_dir = dry_dir / "images"
     if dry_dir.exists():
         shutil.rmtree(dry_dir)
     img_dir.mkdir(parents=True, exist_ok=True)
-
-    sheets_a = ["page_000009.png", "page_000013.png", "page_000014.png"]
-    sheets_b = ["page_000001.png", "page_000017.png"]
     for fn in sheets_a:
         shutil.copy2(ROOT / "data" / fn, img_dir / fn)
     for fn in sheets_b + ["page_000010.png"]:
@@ -423,6 +438,9 @@ def test_m7c_format_auto_detect_check():
         ("format_v2", ROOT / "data" / "data_v2_images" / "page_000002.png"),
         ("format_v2", ROOT / "data" / "data_v2_images" / "page_000003.png"),
     ]
+    if not all(p.exists() for _, p in sheets):
+        pytest.skip("data/ benchmark sheets unavailable in CI")
+
     for exp_fmt, p in sheets:
         res = process_sheet_bytes(p.read_bytes(), p.name, pipeline)
         assert res["format_id"] == exp_fmt

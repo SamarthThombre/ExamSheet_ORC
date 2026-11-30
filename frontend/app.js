@@ -557,6 +557,99 @@
     return out;
   }
 
+  function sanitizeAndValidateQMark(raw, maxLimit = 14) {
+    const s = raw === null || raw === undefined ? '' : String(raw).trim();
+    if (s === '') {
+      return { valid: true, num: null, str: '', reason: null };
+    }
+    const n = Number(s);
+    if (!Number.isFinite(n)) {
+      return { valid: false, num: null, str: s, reason: 'Q1–Q5 marks must be numeric' };
+    }
+    if (n < 0 || n > maxLimit) {
+      return { valid: false, num: n, str: s, reason: `Q1–Q5 marks cannot exceed ${maxLimit} (0–${maxLimit})` };
+    }
+    return { valid: true, num: n, str: s, reason: null };
+  }
+
+  function buildXlsxFromSheets(sheetsSpec) {
+    const sheetOverrides = sheetsSpec.map((_, i) =>
+      `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    ).join('');
+    const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+      + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
+      + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>`
+      + `<Default Extension="xml" ContentType="application/xml"/>`
+      + `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`
+      + sheetOverrides
+      + `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`
+      + `</Types>`;
+
+    const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+      + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+      + `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>`
+      + `</Relationships>`;
+
+    const sheetNodes = sheetsSpec.map((sp, i) =>
+      `<sheet name="${escapeXml(sp.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`
+    ).join('');
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+      + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`
+      + `<sheets>${sheetNodes}</sheets>`
+      + `</workbook>`;
+
+    const wbRelNodes = sheetsSpec.map((_, i) =>
+      `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`
+    ).join('');
+    const stylesRelId = `rId${sheetsSpec.length + 1}`;
+    const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+      + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+      + wbRelNodes
+      + `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
+      + `</Relationships>`;
+
+    const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+      + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+      + `<fonts count="3">`
+      + `<font><sz val="11"/><name val="Calibri"/></font>`
+      + `<font><b/><sz val="11"/><name val="Calibri"/></font>`
+      + `<font><b/><sz val="13"/><name val="Calibri"/></font>`
+      + `</fonts>`
+      + `<fills count="3">`
+      + `<fill><patternFill patternType="none"/></fill>`
+      + `<fill><patternFill patternType="gray125"/></fill>`
+      + `<fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>`
+      + `</fills>`
+      + `<borders count="2">`
+      + `<border><left/><right/><top/><bottom/><diagonal/></border>`
+      + `<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border>`
+      + `</borders>`
+      + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
+      + `<cellXfs count="5">`
+      + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
+      + `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>`
+      + `<xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`
+      + `<xf numFmtId="2" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1"/>`
+      + `<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>`
+      + `</cellXfs>`
+      + `</styleSheet>`;
+
+    const zipEntries = [
+      { name: '[Content_Types].xml', data: encodeUtf8Bytes(contentTypesXml) },
+      { name: '_rels/.rels', data: encodeUtf8Bytes(rootRelsXml) },
+      { name: 'xl/workbook.xml', data: encodeUtf8Bytes(workbookXml) },
+      { name: 'xl/_rels/workbook.xml.rels', data: encodeUtf8Bytes(wbRelsXml) },
+      { name: 'xl/styles.xml', data: encodeUtf8Bytes(stylesXml) },
+    ];
+    sheetsSpec.forEach((sp, i) => {
+      zipEntries.push({
+        name: `xl/worksheets/sheet${i + 1}.xml`,
+        data: encodeUtf8Bytes(buildWorksheetXml(sp.rows, sp.cols)),
+      });
+    });
+    return buildStoredZip(zipEntries);
+  }
+
   function buildCOWorkbookXlsx(sheets, declaredSubjectCode, rosterDetails, coConfig, examName) {
     const coData = computeCoAttainment(sheets, rosterDetails, coConfig);
     const subjLabel = declaredSubjectCode || 'ALL';
@@ -603,7 +696,7 @@
       [{ v: metaSubtitle, s: 0 }],
       hdr2.map(h => ({ v: h, s: 1 })),
     ];
-    const dataStartRow = 4; // 1-indexed Excel row after 2 title/meta rows + 1 header row
+    const dataStartRow = 4;
     coData.studentRows.forEach(st => {
       rows2.push([
         st.name,
@@ -638,79 +731,383 @@
     rows2.push(avgRow);
     const cols2 = [24, 17, 28, 10, 10, 10, 10, 10];
 
-    const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
-      + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
-      + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>`
-      + `<Default Extension="xml" ContentType="application/xml"/>`
-      + `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`
-      + `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
-      + `<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
-      + `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`
-      + `</Types>`;
-
-    const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
-      + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
-      + `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>`
-      + `</Relationships>`;
-
-    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
-      + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`
-      + `<sheets>`
-      + `<sheet name="Detailed CO Attainment" sheetId="1" r:id="rId1"/>`
-      + `<sheet name="Summary CO Attainment" sheetId="2" r:id="rId2"/>`
-      + `</sheets>`
-      + `</workbook>`;
-
-    const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
-      + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
-      + `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>`
-      + `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>`
-      + `<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
-      + `</Relationships>`;
-
-    const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
-      + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
-      + `<fonts count="3">`
-      + `<font><sz val="11"/><name val="Calibri"/></font>`
-      + `<font><b/><sz val="11"/><name val="Calibri"/></font>`
-      + `<font><b/><sz val="13"/><name val="Calibri"/></font>`
-      + `</fonts>`
-      + `<fills count="3">`
-      + `<fill><patternFill patternType="none"/></fill>`
-      + `<fill><patternFill patternType="gray125"/></fill>`
-      + `<fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>`
-      + `</fills>`
-      + `<borders count="2">`
-      + `<border><left/><right/><top/><bottom/><diagonal/></border>`
-      + `<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border>`
-      + `</borders>`
-      + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
-      + `<cellXfs count="5">`
-      + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
-      + `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>`
-      + `<xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`
-      + `<xf numFmtId="2" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1"/>`
-      + `<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>`
-      + `</cellXfs>`
-      + `</styleSheet>`;
-
-    return buildStoredZip([
-      { name: '[Content_Types].xml', data: encodeUtf8Bytes(contentTypesXml) },
-      { name: '_rels/.rels', data: encodeUtf8Bytes(rootRelsXml) },
-      { name: 'xl/workbook.xml', data: encodeUtf8Bytes(workbookXml) },
-      { name: 'xl/_rels/workbook.xml.rels', data: encodeUtf8Bytes(wbRelsXml) },
-      { name: 'xl/styles.xml', data: encodeUtf8Bytes(stylesXml) },
-      { name: 'xl/worksheets/sheet1.xml', data: encodeUtf8Bytes(buildWorksheetXml(rows1, cols1)) },
-      { name: 'xl/worksheets/sheet2.xml', data: encodeUtf8Bytes(buildWorksheetXml(rows2, cols2)) },
+    return buildXlsxFromSheets([
+      { name: 'Detailed CO Attainment', rows: rows1, cols: cols1 },
+      { name: 'Summary CO Attainment', rows: rows2, cols: cols2 },
     ]);
+  }
+
+  function buildMarksWorkbookXlsx(sheets, declaredSubjectCode, rosterDetails, examName) {
+    const subjLabel = declaredSubjectCode || 'ALL';
+    const examLabel = examName || 'Exam Batch';
+    const detailsMap = rosterDetails || {};
+    const hdr = ['Roll No', 'Student Name', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Total', 'Sum Status', 'Status'];
+    const rows = [
+      [{ v: `${examLabel} — Marks Register`, s: 4 }],
+      [{ v: `Subject: ${subjLabel} | Sheets: ${(sheets || []).length}`, s: 0 }],
+      hdr.map(h => ({ v: h, s: 1 })),
+    ];
+
+    (sheets || []).forEach(s => {
+      const roll = String(s.final_enrolment || '').trim().toUpperCase();
+      const rInfo = (roll && detailsMap[roll]) ? detailsMap[roll] : {};
+      const name = (s.student_name || rInfo.name || '').trim();
+      const qVals = [1, 2, 3, 4, 5].map(n => parseMarkNum(s[`q${n}`]));
+      const totNum = parseMarkNum(s.final_total_marks);
+      const hasAnyQ = qVals.some(v => v !== null);
+      let sumStatus = 'UNAVAILABLE';
+      if (hasAnyQ && totNum !== null) {
+        const qSum = qVals.reduce((acc, v) => acc + (v || 0), 0);
+        const rounded = Math.floor(qSum + 0.5);
+        if (Math.abs(qSum - totNum) < 0.01) sumStatus = 'AGREE';
+        else if (Math.abs(rounded - totNum) < 0.01) sumStatus = 'AGREE (.5)';
+        else sumStatus = `MISMATCH (Sum=${qSum})`;
+      }
+      const statusLabel = s.rescan_recommended
+        ? 'RESCAN'
+        : ((s.needs_review && !s.is_confirmed) ? 'CHECK' : 'VERIFIED');
+      rows.push([
+        roll,
+        name,
+        qVals[0],
+        qVals[1],
+        qVals[2],
+        qVals[3],
+        qVals[4],
+        totNum,
+        sumStatus,
+        statusLabel,
+      ]);
+    });
+
+    return buildXlsxFromSheets([
+      { name: 'Marks Register', rows, cols: [18, 24, 8, 8, 8, 8, 8, 9, 18, 12] },
+    ]);
+  }
+
+  function csvCell(v) {
+    const str = v === null || v === undefined ? '' : String(v);
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+
+  function buildCoAttainmentCsv(sheets, declaredSubjectCode, rosterDetails, coConfig, examName) {
+    const coData = computeCoAttainment(sheets, rosterDetails, coConfig);
+    const subjLabel = declaredSubjectCode || 'ALL';
+    const examLabel = examName || 'Exam Batch';
+    const lines = [];
+    lines.push([examLabel, `Subject: ${subjLabel}`, `Thresholds: L3>${coData.l3Pct}% / L2>=${coData.l2Pct}%`].map(csvCell).join(','));
+    lines.push(['CO', 'Questions', 'Max (T)', 'Attempted', 'Avg Marks', 'Avg %', 'Mean AT (1-3)', `L3 (>${coData.l3Pct}%)`, `L2 (>=${coData.l2Pct}%)`, 'L1'].map(csvCell).join(','));
+    coData.coStats.forEach(cs => {
+      lines.push([
+        cs.co,
+        cs.question,
+        cs.maxMarks,
+        cs.attempted,
+        cs.avgMarks !== null ? cs.avgMarks.toFixed(2) : '',
+        cs.avgPct !== null ? cs.avgPct.toFixed(1) : '',
+        cs.meanAt !== null ? cs.meanAt.toFixed(2) : '',
+        cs.l3,
+        cs.l2,
+        cs.l1,
+      ].map(csvCell).join(','));
+    });
+    lines.push('');
+    lines.push(['Enrolment No', 'Student Name', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Total', 'CO1 AT', 'CO2 AT', 'CO3 AT', 'CO4 AT', 'CO5 AT'].map(csvCell).join(','));
+    coData.studentRows.forEach(st => {
+      lines.push([
+        st.roll,
+        st.name,
+        st.qVals[0],
+        st.qVals[1],
+        st.qVals[2],
+        st.qVals[3],
+        st.qVals[4],
+        st.totalMarks,
+        st.coCells[0].at,
+        st.coCells[1].at,
+        st.coCells[2].at,
+        st.coCells[3].at,
+        st.coCells[4].at,
+      ].map(csvCell).join(','));
+    });
+    return lines.join('\r\n');
+  }
+
+  function toPdfAscii(str) {
+    return String(str === null || str === undefined ? '' : str)
+      .replace(/[\u2013\u2014]/g, '-')
+      .replace(/\u2192/g, '->')
+      .replace(/\u2265/g, '>=')
+      .replace(/\u2264/g, '<=')
+      .replace(/\u2260/g, '!=')
+      .replace(/\u03a3/g, 'Sum')
+      .replace(/\u2022/g, '*')
+      .replace(/\u2713/g, 'OK')
+      .replace(/[^\x20-\x7E]/g, ' ');
+  }
+
+  function pdfEscapeText(str) {
+    return toPdfAscii(str).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  }
+
+  function assemblePdfObjects(objEntries) {
+    // objEntries: array of Uint8Array (or string) bodies in object number order 1..N
+    const parts = [];
+    const header = encodeUtf8Bytes('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+    parts.push(header);
+    let offset = header.length;
+    const offsets = [0];
+
+    objEntries.forEach((body, idx) => {
+      offsets.push(offset);
+      const head = encodeUtf8Bytes(`${idx + 1} 0 obj\n`);
+      const bodyBytes = typeof body === 'string' ? encodeUtf8Bytes(body) : body;
+      const tail = encodeUtf8Bytes('\nendobj\n');
+      parts.push(head, bodyBytes, tail);
+      offset += head.length + bodyBytes.length + tail.length;
+    });
+
+    const xrefStart = offset;
+    let xrefStr = `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
+    for (let i = 1; i < offsets.length; i++) {
+      xrefStr += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+    }
+    xrefStr += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+    const xrefBytes = encodeUtf8Bytes(xrefStr);
+    parts.push(xrefBytes);
+
+    const totalLen = parts.reduce((acc, p) => acc + p.length, 0);
+    const out = new Uint8Array(totalLen);
+    let pos = 0;
+    for (const p of parts) {
+      out.set(p, pos);
+      pos += p.length;
+    }
+    return out;
+  }
+
+  function buildTextLinesPdf(pageDefs) {
+    // pageDefs: Array<{ title, subtitle, lines: Array<{ text, bold?, size?, yOffset? }> }>
+    // Objects: 1=Catalog, 2=Pages, 3=Helvetica, 4=Helvetica-Bold, then per page (PageObj, ContentObj)
+    const pages = pageDefs.length > 0 ? pageDefs : [{ title: 'ExamScan Report', subtitle: '', lines: [{ text: 'No records.' }] }];
+    const objs = [];
+    const pageObjIds = [];
+
+    // Placeholder 1..4
+    objs.push('');
+    objs.push('');
+    objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+    objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+
+    pages.forEach((pg, pgIdx) => {
+      const pageObjId = 5 + pgIdx * 2;
+      const contentObjId = pageObjId + 1;
+      pageObjIds.push(pageObjId);
+
+      const streamCmds = [];
+      let y = 800;
+      streamCmds.push(`BT /F2 14 Tf 36 ${y} Td (${pdfEscapeText(pg.title || 'ExamScan Report')}) Tj ET`);
+      y -= 18;
+      if (pg.subtitle) {
+        streamCmds.push(`BT /F1 9.5 Tf 36 ${y} Td (${pdfEscapeText(pg.subtitle)}) Tj ET`);
+        y -= 16;
+      }
+      streamCmds.push(`0.8 w 36 ${y + 4} m 559 ${y + 4} l S`);
+      y -= 14;
+
+      (pg.lines || []).forEach(ln => {
+        const fontRef = ln.bold ? '/F2' : '/F1';
+        const fontSize = ln.size || 9;
+        streamCmds.push(`BT ${fontRef} ${fontSize} Tf 36 ${y} Td (${pdfEscapeText(ln.text)}) Tj ET`);
+        y -= (ln.step || 14);
+      });
+
+      streamCmds.push(`BT /F1 8 Tf 36 26 Td (Generated offline by ExamScan Desktop | Page ${pgIdx + 1} of ${pages.length}) Tj ET`);
+      const streamStr = streamCmds.join('\n');
+
+      objs.push(
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjId} 0 R >>`
+      );
+      objs.push(`<< /Length ${encodeUtf8Bytes(streamStr).length} >>\nstream\n${streamStr}\nendstream`);
+    });
+
+    objs[0] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objs[1] = `<< /Type /Pages /Kids [${pageObjIds.map(id => `${id} 0 R`).join(' ')}] /Count ${pageObjIds.length} >>`;
+    return assemblePdfObjects(objs);
+  }
+
+  function padCol(val, width) {
+    const s = toPdfAscii(val === null || val === undefined ? '-' : String(val));
+    if (s.length >= width) return s.slice(0, width - 1) + ' ';
+    return s + ' '.repeat(width - s.length);
+  }
+
+  function buildMarksReportPdf(sheets, declaredSubjectCode, rosterDetails, examName) {
+    const subjLabel = declaredSubjectCode || 'ALL';
+    const examLabel = examName || 'Exam Batch';
+    const detailsMap = rosterDetails || {};
+    const headerLine = `${padCol('#', 4)}${padCol('Enrolment No', 17)}${padCol('Student Name', 21)}${padCol('Q1', 5)}${padCol('Q2', 5)}${padCol('Q3', 5)}${padCol('Q4', 5)}${padCol('Q5', 5)}${padCol('Total', 7)}${padCol('Status', 10)}`;
+
+    const allRows = (sheets || []).map((s, idx) => {
+      const roll = String(s.final_enrolment || '-').trim().toUpperCase();
+      const rInfo = (roll && detailsMap[roll]) ? detailsMap[roll] : {};
+      const name = (s.student_name || rInfo.name || '-').trim();
+      const qStrs = [1, 2, 3, 4, 5].map(n => (s[`q${n}`] !== undefined && s[`q${n}`] !== null && s[`q${n}`] !== '') ? String(s[`q${n}`]) : '-');
+      const tot = (s.final_total_marks !== undefined && s.final_total_marks !== null && s.final_total_marks !== '') ? String(s.final_total_marks) : '-';
+      const stLabel = s.rescan_recommended ? 'RESCAN' : ((s.needs_review && !s.is_confirmed) ? 'CHECK' : 'VERIFIED');
+      return `${padCol(idx + 1, 4)}${padCol(roll, 17)}${padCol(name, 21)}${padCol(qStrs[0], 5)}${padCol(qStrs[1], 5)}${padCol(qStrs[2], 5)}${padCol(qStrs[3], 5)}${padCol(qStrs[4], 5)}${padCol(tot, 7)}${padCol(stLabel, 10)}`;
+    });
+
+    const pageSize = 42;
+    const pages = [];
+    for (let i = 0; i < Math.max(1, allRows.length); i += pageSize) {
+      const chunk = allRows.slice(i, i + pageSize);
+      pages.push({
+        title: `${examLabel} - Marks Register Report`,
+        subtitle: `Subject: ${subjLabel} | Total Sheets: ${(sheets || []).length}`,
+        lines: [
+          { text: headerLine, bold: true, size: 8.2, step: 15 },
+          ...chunk.map(line => ({ text: line, size: 8.2, step: 15 })),
+        ],
+      });
+    }
+    return buildTextLinesPdf(pages);
+  }
+
+  function buildCoReportPdf(sheets, declaredSubjectCode, rosterDetails, coConfig, examName) {
+    const coData = computeCoAttainment(sheets, rosterDetails, coConfig);
+    const subjLabel = declaredSubjectCode || 'ALL';
+    const examLabel = examName || 'Exam Batch';
+    const activeMean = coData.coStats.filter(c => c.meanAt !== null);
+    const overallMean = activeMean.length > 0
+      ? (activeMean.reduce((a, b) => a + b.meanAt, 0) / activeMean.length).toFixed(2)
+      : '--';
+
+    const coHdr = `${padCol('CO', 6)}${padCol('Question', 12)}${padCol('Max T', 8)}${padCol('Att', 6)}${padCol('Avg', 9)}${padCol('Avg %', 9)}${padCol('Mean AT', 10)}${padCol('L3', 5)}${padCol('L2', 5)}${padCol('L1', 5)}`;
+    const coLines = coData.coStats.map(cs => (
+      `${padCol(cs.co, 6)}${padCol(cs.question, 12)}${padCol(cs.maxMarks, 8)}${padCol(cs.attempted, 6)}${padCol(cs.avgMarks !== null ? cs.avgMarks.toFixed(2) : '-', 9)}${padCol(cs.avgPct !== null ? cs.avgPct.toFixed(1) + '%' : '-', 9)}${padCol(cs.meanAt !== null ? cs.meanAt.toFixed(2) : '-', 10)}${padCol(cs.l3, 5)}${padCol(cs.l2, 5)}${padCol(cs.l1, 5)}`
+    ));
+
+    const stHdr = `${padCol('Enrolment No', 17)}${padCol('Student Name', 24)}${padCol('Total', 7)}${padCol('CO1', 6)}${padCol('CO2', 6)}${padCol('CO3', 6)}${padCol('CO4', 6)}${padCol('CO5', 6)}`;
+    const stLines = coData.studentRows.map(st => (
+      `${padCol(st.roll || '-', 17)}${padCol(st.name || '-', 24)}${padCol(st.totalMarks ?? '-', 7)}${padCol(st.coCells[0].at ?? '-', 6)}${padCol(st.coCells[1].at ?? '-', 6)}${padCol(st.coCells[2].at ?? '-', 6)}${padCol(st.coCells[3].at ?? '-', 6)}${padCol(st.coCells[4].at ?? '-', 6)}`
+    ));
+
+    const pages = [{
+      title: `${examLabel} - Course Outcome (CO) Attainment Report`,
+      subtitle: `Subject: ${subjLabel} | Overall Class AT: ${overallMean}/3.0 | L3 > ${coData.l3Pct}% | L2 >= ${coData.l2Pct}%`,
+      lines: [
+        { text: 'Class CO Attainment Summary', bold: true, size: 10.5, step: 16 },
+        { text: coHdr, bold: true, size: 8.5, step: 14 },
+        ...coLines.map(t => ({ text: t, size: 8.5, step: 14 })),
+        { text: ' ', size: 8, step: 10 },
+        { text: 'Student CO Attainment Breakdown', bold: true, size: 10.5, step: 16 },
+        { text: stHdr, bold: true, size: 8.2, step: 14 },
+        ...stLines.slice(0, 30).map(t => ({ text: t, size: 8.2, step: 14 })),
+      ],
+    }];
+
+    for (let i = 30; i < stLines.length; i += 42) {
+      pages.push({
+        title: `${examLabel} - Student CO Breakdown (cont.)`,
+        subtitle: `Subject: ${subjLabel}`,
+        lines: [
+          { text: stHdr, bold: true, size: 8.2, step: 14 },
+          ...stLines.slice(i, i + 42).map(t => ({ text: t, size: 8.2, step: 14 })),
+        ],
+      });
+    }
+    return buildTextLinesPdf(pages);
+  }
+
+  function parseJpegDimensions(jpegBytes) {
+    if (!jpegBytes || jpegBytes.length < 4 || jpegBytes[0] !== 0xFF || jpegBytes[1] !== 0xD8) {
+      return { width: 1200, height: 1600 };
+    }
+    let pos = 2;
+    while (pos + 4 < jpegBytes.length) {
+      if (jpegBytes[pos] !== 0xFF) { pos++; continue; }
+      const marker = jpegBytes[pos + 1];
+      pos += 2;
+      if (marker === 0xD9 || marker === 0xDA) break;
+      if (pos + 2 > jpegBytes.length) break;
+      const segLen = (jpegBytes[pos] << 8) | jpegBytes[pos + 1];
+      if ((marker === 0xC0 || marker === 0xC2) && pos + 7 < jpegBytes.length) {
+        const h = (jpegBytes[pos + 3] << 8) | jpegBytes[pos + 4];
+        const w = (jpegBytes[pos + 5] << 8) | jpegBytes[pos + 6];
+        if (w > 0 && h > 0) return { width: w, height: h };
+      }
+      pos += segLen;
+    }
+    return { width: 1200, height: 1600 };
+  }
+
+  function buildCoverSheetBinderPdf(sheetImages, examName, declaredSubjectCode) {
+    // sheetImages: Array<{ filename, roll, total, jpegBytes, width?, height? }>
+    const items = sheetImages || [];
+    if (items.length === 0) {
+      return buildTextLinesPdf([{ title: `${examName || 'Exam Batch'} - Cover Sheets`, subtitle: declaredSubjectCode || '', lines: [{ text: 'No scanned cover sheet images available.' }] }]);
+    }
+
+    const objs = ['', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
+    const pageObjIds = [];
+
+    items.forEach((item, idx) => {
+      const pageObjId = 4 + idx * 3;
+      const imgObjId = pageObjId + 1;
+      const contentObjId = pageObjId + 2;
+      pageObjIds.push(pageObjId);
+
+      const dims = (item.width && item.height) ? { width: item.width, height: item.height } : parseJpegDimensions(item.jpegBytes);
+      const maxW = 540;
+      const maxH = 740;
+      const scale = Math.min(maxW / dims.width, maxH / dims.height);
+      const drawW = (dims.width * scale).toFixed(1);
+      const drawH = (dims.height * scale).toFixed(1);
+      const drawX = ((595 - Number(drawW)) / 2).toFixed(1);
+      const drawY = (60 + (maxH - Number(drawH)) / 2).toFixed(1);
+
+      const caption = `Sheet #${idx + 1} | Roll: ${item.roll || '-'} | Total: ${item.total ?? '-'} | ${item.filename || ''}`;
+      const streamCmd = `BT /F1 9.5 Tf 30 818 Td (${pdfEscapeText(caption)}) Tj ET\nq ${drawW} 0 0 ${drawH} ${drawX} ${drawY} cm /Im1 Do Q`;
+      const streamBytes = encodeUtf8Bytes(streamCmd);
+
+      objs.push(
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 ${imgObjId} 0 R >> >> /Contents ${contentObjId} 0 R >>`
+      );
+
+      const imgHeader = encodeUtf8Bytes(
+        `<< /Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${item.jpegBytes.length} >>\nstream\n`
+      );
+      const imgFooter = encodeUtf8Bytes('\nendstream');
+      const imgBody = new Uint8Array(imgHeader.length + item.jpegBytes.length + imgFooter.length);
+      imgBody.set(imgHeader, 0);
+      imgBody.set(item.jpegBytes, imgHeader.length);
+      imgBody.set(imgFooter, imgHeader.length + item.jpegBytes.length);
+      objs.push(imgBody);
+
+      objs.push(`<< /Length ${streamBytes.length} >>\nstream\n${streamCmd}\nendstream`);
+    });
+
+    objs[0] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objs[1] = `<< /Type /Pages /Kids [${pageObjIds.map(id => `${id} 0 R`).join(' ')}] /Count ${pageObjIds.length} >>`;
+    return assemblePdfObjects(objs);
   }
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       buildResultsCSV,
+      buildMarksWorkbookXlsx,
+      buildCoAttainmentCsv,
+      buildMarksReportPdf,
+      buildCoReportPdf,
+      buildCoverSheetBinderPdf,
       computeCoAttainment,
       buildCOWorkbookXlsx,
       normalizeCoConfig,
+      sanitizeAndValidateQMark,
       ReasonMapper,
       summarizeSheetReasons,
     };
@@ -788,8 +1185,6 @@
     countOk: document.getElementById('countOk'),
     countCheck: document.getElementById('countCheck'),
     countRescan: document.getElementById('countRescan'),
-    countAvgTotal: document.getElementById('countAvgTotal'),
-    countAvgConf: document.getElementById('countAvgConf'),
     chipAllCount: document.getElementById('chipAllCount'),
     chipCheckCount: document.getElementById('chipCheckCount'),
     chipRescanCount: document.getElementById('chipRescanCount'),
@@ -802,8 +1197,16 @@
     missingRosterCount: document.getElementById('missingRosterCount'),
     missingRosterBody: document.getElementById('missingRosterBody'),
     missingTagsGrid: document.getElementById('missingTagsGrid'),
+    exportDropdownWrap: document.getElementById('exportDropdownWrap'),
+    btnExportDropdownToggle: document.getElementById('btnExportDropdownToggle'),
+    exportDropdownMenu: document.getElementById('exportDropdownMenu'),
     btnExportCsv: document.getElementById('btnExportCsv'),
+    btnExportMarksXlsx: document.getElementById('btnExportMarksXlsx'),
+    btnExportMarksPdf: document.getElementById('btnExportMarksPdf'),
+    btnExportSheetsPdf: document.getElementById('btnExportSheetsPdf'),
     btnExportCoXlsx: document.getElementById('btnExportCoXlsx'),
+    btnExportCoCsv: document.getElementById('btnExportCoCsv'),
+    btnExportCoPdf: document.getElementById('btnExportCoPdf'),
     coAttainmentCard: document.getElementById('coAttainmentCard'),
     coCardGrid: document.getElementById('coCardGrid'),
     coOverallLevelBadge: document.getElementById('coOverallLevelBadge'),
@@ -868,10 +1271,13 @@
     rawQ3Text: document.getElementById('rawQ3Text'),
     rawQ4Text: document.getElementById('rawQ4Text'),
     rawQ5Text: document.getElementById('rawQ5Text'),
+    sugQ1: document.getElementById('sugQ1'),
+    sugQ2: document.getElementById('sugQ2'),
+    sugQ3: document.getElementById('sugQ3'),
+    sugQ4: document.getElementById('sugQ4'),
+    sugQ5: document.getElementById('sugQ5'),
     qMarksSuggestions: document.getElementById('qMarksSuggestions'),
-    inspectorQSum: document.getElementById('inspectorQSum'),
-    inspectorSumBox: document.getElementById('inspectorSumBox'),
-    inspectorSumStatus: document.getElementById('inspectorSumStatus'),
+    inspectorSumStatusBadge: document.getElementById('inspectorSumStatusBadge'),
     inspectorFormatBadge: document.getElementById('inspectorFormatBadge'),
     btnSaveNextFlagged: document.getElementById('btnSaveNextFlagged'),
     btnSaveInspector: document.getElementById('btnSaveInspector'),
@@ -879,6 +1285,22 @@
     btnPrevSheet: document.getElementById('btnPrevSheet'),
     btnNextSheet: document.getElementById('btnNextSheet'),
     sheetNavIndex: document.getElementById('sheetNavIndex'),
+
+    // Auto-update banner & release notes modal
+    updateBanner: document.getElementById('updateBanner'),
+    updateBannerText: document.getElementById('updateBannerText'),
+    btnViewReleaseNotes: document.getElementById('btnViewReleaseNotes'),
+    btnInstallUpdateNow: document.getElementById('btnInstallUpdateNow'),
+    btnSkipUpdate: document.getElementById('btnSkipUpdate'),
+    btnDismissUpdateBanner: document.getElementById('btnDismissUpdateBanner'),
+    releaseNotesModal: document.getElementById('releaseNotesModal'),
+    releaseNotesTitle: document.getElementById('releaseNotesTitle'),
+    releaseNotesVersionMeta: document.getElementById('releaseNotesVersionMeta'),
+    releaseNotesList: document.getElementById('releaseNotesList'),
+    releaseUpdateStateBox: document.getElementById('releaseUpdateStateBox'),
+    btnCloseReleaseNotes: document.getElementById('btnCloseReleaseNotes'),
+    btnReleaseSkipVersion: document.getElementById('btnReleaseSkipVersion'),
+    btnReleaseInstallNow: document.getElementById('btnReleaseInstallNow'),
 
     toastContainer: document.getElementById('toastContainer')
   };
@@ -1977,7 +2399,11 @@
     // 1. Identify duplicates
     const rollMap = new Map();
     state.processedSheets.forEach(sheet => {
-      const roll = (sheet.final_enrolment || '').trim();
+      if (!Array.isArray(sheet.review_reasons)) sheet.review_reasons = [];
+      if (!Array.isArray(sheet.original_review_reasons)) {
+        sheet.original_review_reasons = [...sheet.review_reasons];
+      }
+      const roll = (sheet.final_enrolment || '').trim().toUpperCase();
       if (roll && roll !== 'UNKNOWN' && roll !== 'NONE') {
         if (!rollMap.has(roll)) rollMap.set(roll, []);
         rollMap.get(roll).push(sheet);
@@ -1986,50 +2412,60 @@
 
     // 2. Class Roster Reconciliation (Optional)
     state.missingRosterRolls = [];
-    let foundRolls = new Set();
     if (state.rosterList.length > 0) {
-      foundRolls = new Set(
-        state.processedSheets.map(s => (s.final_enrolment || '').trim()).filter(Boolean)
+      const foundRolls = new Set(
+        state.processedSheets.map(s => (s.final_enrolment || '').trim().toUpperCase()).filter(Boolean)
       );
       state.missingRosterRolls = state.rosterList.filter(r => !foundRolls.has(r));
     }
 
-    // 3. Update each sheet's duplicate / roster flags and needs_review
+    // 3. Update each sheet's live structural flags, verified state, and needs_review
     state.processedSheets.forEach(sheet => {
-      const roll = (sheet.final_enrolment || '').trim();
+      const roll = (sheet.final_enrolment || '').trim().toUpperCase();
       const isDup = Boolean(roll && rollMap.has(roll) && rollMap.get(roll).length > 1);
       const isNotInRoster = Boolean(state.rosterList.length > 0 && roll && !state.rosterList.includes(roll));
 
-      // Manage DUPLICATE_ENROLMENT in review_reasons
-      if (isDup && !sheet.review_reasons.includes('DUPLICATE_ENROLMENT')) {
-        sheet.review_reasons.push('DUPLICATE_ENROLMENT');
-      } else if (!isDup && sheet.review_reasons.includes('DUPLICATE_ENROLMENT')) {
-        sheet.review_reasons = sheet.review_reasons.filter(r => r !== 'DUPLICATE_ENROLMENT');
-      }
+      const qCheckResults = [1, 2, 3, 4, 5].map(n => sanitizeAndValidateQMark(sheet[`q${n}`], 14));
+      const hasOutOfRangeQ = qCheckResults.some(res => !res.valid);
+      const sumBadge = computeSheetSumBadge(sheet);
+      const hasSumMismatch = Boolean(sumBadge && sumBadge.cls === 'sum-pill-bad');
 
-      // Manage READ_NOT_IN_ROSTER in review_reasons
-      if (isNotInRoster && !sheet.review_reasons.includes('READ_NOT_IN_ROSTER')) {
-        sheet.review_reasons.push('READ_NOT_IN_ROSTER');
-      } else if (!isNotInRoster && sheet.review_reasons.includes('READ_NOT_IN_ROSTER')) {
-        sheet.review_reasons = sheet.review_reasons.filter(r => r !== 'READ_NOT_IN_ROSTER');
-      }
+      const setReason = (code, active) => {
+        if (active && !sheet.review_reasons.includes(code)) {
+          sheet.review_reasons.push(code);
+        } else if (!active && sheet.review_reasons.includes(code)) {
+          sheet.review_reasons = sheet.review_reasons.filter(r => r !== code);
+        }
+      };
 
-      // If sheet is confirmed by teacher, it is verified (needs_review = false)
+      setReason('DUPLICATE_ENROLMENT', isDup);
+      setReason('READ_NOT_IN_ROSTER', isNotInRoster);
+
       if (sheet.is_confirmed) {
-        sheet.needs_review = false;
+        // Prune stale initial OCR flags once teacher has saved, keeping only unresolved structural issues
+        const liveReasons = [];
+        if (isDup) liveReasons.push('DUPLICATE_ENROLMENT');
+        if (isNotInRoster) liveReasons.push('READ_NOT_IN_ROSTER');
+        if (hasOutOfRangeQ) liveReasons.push('OUT_OF_RANGE');
+        if (hasSumMismatch) liveReasons.push('MARKS_SUM_MISMATCH');
+        sheet.review_reasons = liveReasons;
+
+        const hasBlocking = isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch || Boolean(sheet.rescan_recommended);
+        sheet.needs_review = hasBlocking;
+        sheet.verified_clean = !hasBlocking;
       } else {
-        // Otherwise re-check field level reviews or batch flags
+        setReason('OUT_OF_RANGE', hasOutOfRangeQ);
+        sheet.verified_clean = false;
         const eReview = Boolean(sheet.enrolment && sheet.enrolment.needs_review);
         const aReview = Boolean(sheet.alignment && sheet.alignment.needs_review);
         const tmFlags = sheet.total_marks && Array.isArray(sheet.total_marks.flags) ? sheet.total_marks.flags : [];
         const tmReview = tmFlags.includes('needs_review') ||
-          (Array.isArray(sheet.review_reasons) && sheet.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW')));
-
-        sheet.needs_review = eReview || aReview || tmReview || isDup || isNotInRoster;
+          sheet.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW'));
+        sheet.needs_review = eReview || aReview || tmReview || isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch;
       }
     });
 
-    // 3. Subject Code Consensus Check
+    // 4. Subject Code Consensus Check
     const declared = state.subjectCodeDeclared;
     let mismatchCount = 0;
     let totalWithSubject = 0;
@@ -2059,42 +2495,22 @@
     // Render Diagnostic Warning Banners
     renderAlertBanners();
 
-    // Update 6-Metric Counters (matching MERN BatchDetailPage)
-    let total = state.processedSheets.length;
+    // Update 4-Card Aggregate Counters
+    const total = state.processedSheets.length;
     let rescan = 0;
     let check = 0;
     let ok = 0;
-    let marksSum = 0;
-    let marksCnt = 0;
-    let confSum = 0;
-    let confCnt = 0;
 
     state.processedSheets.forEach(s => {
       if (s.rescan_recommended) rescan++;
-      else if (s.needs_review && !s.is_confirmed) check++;
+      else if (s.needs_review) check++;
       else ok++;
-
-      const totNum = parseMarkNum(s.final_total_marks);
-      if (totNum !== null) {
-        marksSum += totNum;
-        marksCnt++;
-      }
-      if (s.enrolment && Number.isFinite(Number(s.enrolment.confidence)) && s.enrolment.confidence > 0) {
-        confSum += Number(s.enrolment.confidence);
-        confCnt++;
-      }
     });
 
     el.countTotal.textContent = total;
     el.countOk.textContent = ok;
     el.countCheck.textContent = check;
     el.countRescan.textContent = rescan;
-    if (el.countAvgTotal) {
-      el.countAvgTotal.textContent = marksCnt > 0 ? (marksSum / marksCnt).toFixed(1) : '--';
-    }
-    if (el.countAvgConf) {
-      el.countAvgConf.textContent = confCnt > 0 ? `${Math.round((confSum / confCnt) * 100)}%` : '--%';
-    }
 
     if (el.revStatusChip && el.revStatusChipText) {
       if (rescan > 0) {
@@ -2547,10 +2963,12 @@
         statusHtml = '<span class="status-chip status-chip-ready"><span class="chip-dot"></span><span>Verified</span></span>';
       }
 
-      // Plain language reason tags (deduplicated; >= 4 errors collapses to a single summary tag)
+      // Plain language reason tags (shows Verified pill when teacher confirmed with zero active issues)
       const reasonSummary = summarizeSheetReasons(sheet.review_reasons, sheet.rescan_recommended, 4);
       let reasonTags = '';
-      if (reasonSummary.isCollapsed) {
+      if (sheet.verified_clean && reasonSummary.unique.length === 0 && !sheet.rescan_recommended) {
+        reasonTags = `<div class="reason-tags-wrap"><span class="reason-tag reason-verified">Verified</span></div>`;
+      } else if (reasonSummary.isCollapsed) {
         const cls = reasonSummary.summaryCat === 'rescan' ? 'reason-rescan' : (reasonSummary.summaryCat === 'check' ? 'reason-check' : 'reason-info');
         reasonTags = `<div class="reason-tags-wrap"><span class="reason-tag reason-summary ${cls}" title="${escapeHtml(reasonSummary.fullTooltip)}">${escapeHtml(reasonSummary.summaryText)}</span></div>`;
       } else if (reasonSummary.unique.length > 0) {
@@ -2578,17 +2996,18 @@
       const qBoxesHtml = [1, 2, 3, 4, 5].map(qNum => {
         const qObj = qList.find(qm => (qm.q === qNum || qm.q_number === qNum || qm.question === qNum)) || {};
         const qFlags = Array.isArray(qObj.flags) ? qObj.flags : [];
+        const qValRaw = (sheet[`q${qNum}`] !== undefined && sheet[`q${qNum}`] !== null) ? sheet[`q${qNum}`] : '';
+        const qChk = sanitizeAndValidateQMark(qValRaw, 14);
         let flagCls = '';
-        if (qFlags.some(f => f === 'NON_NUMERIC' || f === 'OUT_OF_RANGE' || f === 'POOR_GRID_ALIGNMENT' || f === 'TABLE_DETECTION_FAILED')) {
+        if (!qChk.valid || qFlags.some(f => f === 'NON_NUMERIC' || f === 'OUT_OF_RANGE' || f === 'POOR_GRID_ALIGNMENT' || f === 'TABLE_DETECTION_FAILED')) {
           flagCls = 'q-flag-err';
-        } else if (qFlags.length > 0) {
+        } else if (qFlags.length > 0 && !sheet.verified_clean) {
           flagCls = 'q-flag-warn';
         }
-        const valStr = (sheet[`q${qNum}`] !== undefined && sheet[`q${qNum}`] !== null) ? sheet[`q${qNum}`] : '';
         return `
           <div class="qmark-chip-box ${flagCls}" title="Q${qNum}${qFlags.length ? ' (' + qFlags.join(', ') + ')' : ''}">
             <span class="qmark-chip-lbl">Q${qNum}</span>
-            <input type="number" step="0.5" min="0" max="70" value="${valStr}" class="qmark-chip-input inline-q-input" data-id="${sheet.id}" data-q="${qNum}" placeholder="—" />
+            <input type="number" step="0.5" min="0" max="14" value="${qValRaw}" class="qmark-chip-input inline-q-input${qChk.valid ? '' : ' q-input-invalid'}" data-id="${sheet.id}" data-q="${qNum}" placeholder="—" />
           </div>
         `;
       }).join('');
@@ -2614,11 +3033,14 @@
         <td class="no-print">${statusHtml}</td>
         <td class="reason-cell">${reasonTags || '<span class="text-muted" style="font-size: 0.78rem;">Clean reading</span>'}</td>
         <td class="no-print" style="white-space: nowrap; text-align: right;">
-          ${sheet.rescan_recommended ? `<button class="btn btn-warning btn-sm btn-rescan" data-id="${sheet.id}" style="margin-right: 4px;" title="Rescan sheet">Rescan</button>` : ''}
-          <button class="btn btn-indigo-soft btn-sm btn-inspect" data-id="${sheet.id}" title="${dotTitle}">
-            <span class="review-dot ${dotCls}"></span>
-            Inspect
-          </button>
+          <div class="row-actions-group">
+            ${sheet.rescan_recommended ? `<button class="btn btn-warning btn-sm btn-rescan" data-id="${sheet.id}" title="Rescan sheet">Rescan</button>` : ''}
+            <button class="btn btn-indigo-soft btn-sm btn-inspect" data-id="${sheet.id}" title="${dotTitle}">
+              <span class="review-dot ${dotCls}"></span>
+              Inspect
+            </button>
+            <button type="button" class="btn btn-danger-outline btn-sm btn-row-delete" data-id="${sheet.id}" title="Delete sheet">&times;</button>
+          </div>
         </td>
       `;
 
@@ -2633,7 +3055,7 @@
 
     // Attach Rescan click listeners
     document.querySelectorAll('.btn-rescan').forEach(btn => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', () => {
         const id = parseInt(btn.dataset.id, 10);
         const s = state.processedSheets.find(item => item.id === id);
         if (s) {
@@ -2664,6 +3086,7 @@
         if (s) {
           s.final_total_marks = e.target.value.trim();
           s.is_confirmed = true;
+          evaluateBatchLevelQuality();
           renderReviewDashboard();
           saveCurrentBatchToHistory();
         }
@@ -2671,22 +3094,46 @@
     });
 
     document.querySelectorAll('.inline-q-input').forEach(input => {
+      input.addEventListener('input', (e) => {
+        const chk = sanitizeAndValidateQMark(e.target.value, 14);
+        e.target.classList.toggle('q-input-invalid', !chk.valid);
+      });
       input.addEventListener('change', (e) => {
         const id = parseInt(e.target.dataset.id, 10);
         const qNum = e.target.dataset.q;
         const s = state.processedSheets.find(item => item.id === id);
         if (s && qNum) {
-          s[`q${qNum}`] = e.target.value.trim();
+          const chk = sanitizeAndValidateQMark(e.target.value, 14);
+          if (!chk.valid) {
+            e.target.value = (s[`q${qNum}`] !== undefined && s[`q${qNum}`] !== null) ? s[`q${qNum}`] : '';
+            e.target.classList.remove('q-input-invalid');
+            showToast(chk.reason || 'Q1–Q5 marks cannot exceed 14.');
+            return;
+          }
+          s[`q${qNum}`] = chk.str;
           s.is_confirmed = true;
+          evaluateBatchLevelQuality();
           renderReviewDashboard();
           saveCurrentBatchToHistory();
         }
       });
     });
 
+    // Attach Row Delete click listeners
+    document.querySelectorAll('.btn-row-delete').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = parseInt(btn.dataset.id, 10);
+        const idx = state.processedSheets.findIndex(item => item.id === id);
+        if (idx !== -1) {
+          deleteSheetAtIndex(idx, { reopenInspector: false });
+        }
+      });
+    });
+
     // Attach Inspect click listeners
     document.querySelectorAll('.btn-inspect, .table-thumb').forEach(btn => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', () => {
         const id = parseInt(btn.dataset.id, 10);
         const idx = state.processedSheets.findIndex(item => item.id === id);
         if (idx !== -1) {
@@ -2694,6 +3141,39 @@
         }
       });
     });
+  }
+
+  async function deleteSheetAtIndex(idx, { reopenInspector = false } = {}) {
+    const sheet = state.processedSheets[idx];
+    if (!sheet) return false;
+    if (!confirm(`Delete Sheet #${sheet.id} (${sheet.filename || sheet.final_enrolment || 'this sheet'}) from this batch?`)) {
+      return false;
+    }
+    state.processedSheets.splice(idx, 1);
+    evaluateBatchLevelQuality();
+    renderReviewDashboard();
+    if (state.processedSheets.length === 0) {
+      if (state.currentBatchId) {
+        try {
+          await fetch(`${state.apiBaseUrl}/v2/history/${encodeURIComponent(state.currentBatchId)}`, {
+            method: 'DELETE',
+            headers: { 'X-API-Key': state.apiKey },
+          });
+        } catch (err) {}
+        state.currentBatchId = null;
+        loadRecentBatches();
+      }
+      showToast(`Deleted Sheet #${sheet.id}; empty batch removed from history.`);
+      if (el.inspectorModal) el.inspectorModal.style.display = 'none';
+    } else {
+      await saveCurrentBatchToHistory();
+      showToast(`Deleted Sheet #${sheet.id} from batch.`);
+      if (reopenInspector && el.inspectorModal) {
+        const nextIdx = Math.min(idx, state.processedSheets.length - 1);
+        openInspector(nextIdx);
+      }
+    }
+    return true;
   }
 
   function triggerRescanForSheet(sheet) {
@@ -2845,25 +3325,45 @@
     }
   }
 
-  function setInspectorZoom(newZoom) {
+  function setInspectorZoom(newZoom, focalClient = null) {
+    const prevZoom = state.inspectorZoom || 1.0;
     const z = Math.min(4.0, Math.max(0.5, Math.round(newZoom * 100) / 100));
     state.inspectorZoom = z;
     if (el.zoomLevelLabel) el.zoomLevelLabel.textContent = `${Math.round(z * 100)}%`;
     if (!el.inspectorImg || !el.imageWrapper) return;
+
+    const wrap = el.imageWrapper;
+    let relX = 0.5;
+    let relY = 0.5;
+    let pointerOffsetX = wrap.clientWidth / 2;
+    let pointerOffsetY = wrap.clientHeight / 2;
+    if (focalClient && wrap.scrollWidth > 0 && wrap.scrollHeight > 0) {
+      const rect = wrap.getBoundingClientRect();
+      pointerOffsetX = Math.max(0, Math.min(wrap.clientWidth, focalClient.x - rect.left));
+      pointerOffsetY = Math.max(0, Math.min(wrap.clientHeight, focalClient.y - rect.top));
+      const contentX = wrap.scrollLeft + pointerOffsetX;
+      const contentY = wrap.scrollTop + pointerOffsetY;
+      relX = contentX / Math.max(1, wrap.scrollWidth);
+      relY = contentY / Math.max(1, wrap.scrollHeight);
+    }
 
     if (Math.abs(z - 1.0) < 0.01) {
       el.imageWrapper.classList.remove('is-zoomed');
       el.inspectorImg.style.width = '';
       el.inspectorImg.style.maxWidth = '';
       el.inspectorImg.style.maxHeight = '';
-      el.imageWrapper.scrollTop = 0;
-      el.imageWrapper.scrollLeft = 0;
+      wrap.scrollTop = 0;
+      wrap.scrollLeft = 0;
     } else {
       el.imageWrapper.classList.toggle('is-zoomed', z > 1.0);
       const baseW = state.inspectorBaseW > 40 ? state.inspectorBaseW : 380;
       el.inspectorImg.style.maxWidth = 'none';
       el.inspectorImg.style.maxHeight = 'none';
       el.inspectorImg.style.width = `${Math.round(baseW * z)}px`;
+      if (focalClient && prevZoom !== z) {
+        wrap.scrollLeft = Math.max(0, (relX * wrap.scrollWidth) - pointerOffsetX);
+        wrap.scrollTop = Math.max(0, (relY * wrap.scrollHeight) - pointerOffsetY);
+      }
     }
   }
 
@@ -2896,10 +3396,24 @@
   });
 
   if (el.imageWrapper) {
+    let zoomRafPending = false;
+    let targetPinchZoom = 1.0;
+    let lastFocalClient = null;
+
     el.imageWrapper.addEventListener('wheel', (e) => {
+      // Only intercept pinch-to-zoom (ctrlKey/metaKey); let regular 2-finger pan scroll natively at 60fps
+      if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.25 : -0.25;
-      setInspectorZoom(state.inspectorZoom + delta);
+      const base = zoomRafPending ? targetPinchZoom : state.inspectorZoom;
+      targetPinchZoom = Math.min(4.0, Math.max(0.5, base * Math.exp(-e.deltaY * 0.008)));
+      lastFocalClient = { x: e.clientX, y: e.clientY };
+      if (!zoomRafPending) {
+        zoomRafPending = true;
+        requestAnimationFrame(() => {
+          zoomRafPending = false;
+          setInspectorZoom(targetPinchZoom, lastFocalClient);
+        });
+      }
     }, { passive: false });
 
     let isPanning = false;
@@ -2931,10 +3445,58 @@
     });
   }
 
+  let activeInspectorFocusedQ = 1;
+  let lastRangeToastAt = 0;
+
+  function computeCandidateValuesForQ(qObj, qNum, qNums, totNum, maxLimit = 14) {
+    const curVal = qNums[qNum - 1];
+    const cands = [];
+    const addCand = (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0 || n > maxLimit) return;
+      const rounded = Math.round(n * 2) / 2;
+      if (Math.abs(n - rounded) > 0.02) return;
+      if (curVal !== null && Math.abs(rounded - curVal) < 0.01) return;
+      if (!cands.includes(rounded)) cands.push(rounded);
+    };
+
+    if (qObj) {
+      if (Array.isArray(qObj.suggestions)) qObj.suggestions.forEach(addCand);
+      if (qObj.suggestion !== undefined && qObj.suggestion !== null) addCand(qObj.suggestion);
+      const rawDigits = String(qObj.raw_text || '').replace(/[^0-9]/g, '');
+      if (rawDigits.length === 3 && rawDigits.endsWith('1')) {
+        addCand(Number(rawDigits.slice(0, 2)));
+        addCand(Number(rawDigits.slice(0, 2)) + 0.5);
+      } else if (rawDigits.length === 2) {
+        const d1 = Number(rawDigits[0]);
+        const d2 = Number(rawDigits[1]);
+        if (d2 === 2 || d2 === 5) addCand(d1 + 0.5);
+      }
+    }
+
+    if (totNum !== null) {
+      let otherSum = 0;
+      let otherMissing = 0;
+      for (let i = 0; i < 5; i++) {
+        if (i === qNum - 1) continue;
+        if (qNums[i] === null) otherMissing++;
+        else otherSum += qNums[i];
+      }
+      if (otherMissing === 0) {
+        const exactNeed = totNum - otherSum;
+        addCand(exactNeed);
+        addCand(exactNeed - 0.5);
+      }
+    }
+
+    return cands.slice(0, 3);
+  }
+
   function openInspector(index) {
     if (index < 0 || index >= state.processedSheets.length) return;
     state.currentInspectIndex = index;
     state.activeOverlayField = null;
+    activeInspectorFocusedQ = 1;
     const sheet = state.processedSheets[index];
 
     el.inspectorTitle.textContent = `Sheet #${sheet.id} Details`;
@@ -2957,10 +3519,10 @@
     el.rawMarksText.textContent = sheet.total_marks ? (sheet.total_marks.raw_text || '--') : '--';
     el.inspectorFormatBadge.textContent = sheet.format_id ? `Format ${sheet.format_id}` : 'Format Auto';
 
-    // Question marks Q1..Q5
     const qList = Array.isArray(sheet.q_marks) ? sheet.q_marks : [];
+    const getQObj = (num) => qList.find(qm => (qm.q === num || qm.q_number === num || qm.question === num)) || null;
     const getRawQ = (num) => {
-      const match = qList.find(qm => (qm.q === num || qm.q_number === num || qm.question === num));
+      const match = getQObj(num);
       return match ? (match.raw_text || (match.value !== undefined ? String(match.value) : '--')) : '--';
     };
 
@@ -2976,113 +3538,229 @@
     if (el.rawQ4Text) el.rawQ4Text.textContent = getRawQ(4);
     if (el.rawQ5Text) el.rawQ5Text.textContent = getRawQ(5);
 
-    // Dynamic Q-sum computation in Inspector
-    const updateInspectorSum = () => {
-      const qVals = [
-        parseFloat(el.editQ1?.value) || 0,
-        parseFloat(el.editQ2?.value) || 0,
-        parseFloat(el.editQ3?.value) || 0,
-        parseFloat(el.editQ4?.value) || 0,
-        parseFloat(el.editQ5?.value) || 0,
-      ];
-      const sum = qVals.reduce((a, b) => a + b, 0);
-      const tot = parseFloat(el.editTotalMarks?.value);
-      if (el.inspectorQSum) el.inspectorQSum.textContent = isNaN(sum) ? '--' : sum.toFixed(1).replace(/\.0$/, '');
-      if (el.inspectorSumStatus) {
-        const roundedSum = Math.floor(sum + 0.5);
-        const totIsInt = Number.isFinite(tot) && Math.abs(tot - Math.round(tot)) < 0.01;
-        const setBoxState = (cls) => {
-          if (el.inspectorSumBox) {
-            el.inspectorSumBox.className = `sum-agreement-box mt-2 ${cls}`;
-          }
-          el.inspectorSumStatus.style.color = '';
-        };
-        if (isNaN(tot) || isNaN(sum)) {
-          el.inspectorSumStatus.textContent = 'UNAVAILABLE';
-          setBoxState('sum-unavailable');
+    const remainingFlagged = countFlaggedExcluding(index);
+
+    const updateInspectorLiveState = (announceRangeErr = false) => {
+      const qChecks = [1, 2, 3, 4, 5].map(n => {
+        const inp = el[`editQ${n}`];
+        const chk = sanitizeAndValidateQMark(inp ? inp.value : '', 14);
+        if (inp) inp.classList.toggle('q-input-invalid', !chk.valid);
+        return chk;
+      });
+      const invalidQ = qChecks.find(c => !c.valid);
+      if (invalidQ && announceRangeErr && Date.now() - lastRangeToastAt > 1500) {
+        lastRangeToastAt = Date.now();
+        showToast(invalidQ.reason || 'Q1–Q5 marks cannot exceed 14');
+      }
+
+      const qNums = qChecks.map(c => (c.valid ? c.num : null));
+      const hasAnyQ = qNums.some(v => v !== null);
+      const allQValidPresent = qChecks.every(c => c.valid && c.num !== null);
+      const sum = qNums.reduce((a, b) => a + (b || 0), 0);
+      const sumLabel = sum.toFixed(1).replace(/\.0$/, '');
+      const totRaw = el.editTotalMarks ? el.editTotalMarks.value.trim() : '';
+      const tot = totRaw === '' ? NaN : parseFloat(totRaw);
+      const totValid = Number.isFinite(tot);
+      const roundedSum = Math.floor(sum + 0.5);
+      const totIsInt = totValid && Math.abs(tot - Math.round(tot)) < 0.01;
+
+      let sumAgrees = false;
+      let sumIsGrace = false;
+      let sumIsMismatch = false;
+      if (el.inspectorSumStatusBadge) {
+        if (!hasAnyQ || !totValid) {
+          el.inspectorSumStatusBadge.textContent = hasAnyQ ? `Sum ${sumLabel} • UNAVAILABLE` : 'Sum -- • UNAVAILABLE';
+          el.inspectorSumStatusBadge.className = 'sum-header-badge sum-unavailable font-mono';
         } else if (Math.abs(sum - tot) < 0.01) {
-          el.inspectorSumStatus.textContent = 'AGREE (Match)';
-          setBoxState('sum-agree');
+          el.inspectorSumStatusBadge.textContent = `Sum ${sumLabel} • AGREE`;
+          el.inspectorSumStatusBadge.className = 'sum-header-badge sum-agree font-mono';
+          sumAgrees = true;
         } else if (Math.abs(roundedSum - tot) < 0.01) {
-          el.inspectorSumStatus.textContent = 'AGREE (Rounded .5)';
-          setBoxState('sum-agree');
+          el.inspectorSumStatusBadge.textContent = `Sum ${sumLabel} • AGREE (Rounded .5)`;
+          el.inspectorSumStatusBadge.className = 'sum-header-badge sum-agree font-mono';
+          sumAgrees = true;
         } else if (totIsInt && (Math.abs((tot - roundedSum) - 1) < 0.01 || Math.abs((tot - roundedSum) - 2) < 0.01)) {
-          el.inspectorSumStatus.textContent = `POSSIBLE_GRACE (+${Math.round(tot - roundedSum)} Grace)`;
-          setBoxState('sum-grace');
+          el.inspectorSumStatusBadge.textContent = `Sum ${sumLabel} • +${Math.round(tot - roundedSum)} Grace`;
+          el.inspectorSumStatusBadge.className = 'sum-header-badge sum-grace font-mono';
+          sumIsGrace = true;
         } else {
-          el.inspectorSumStatus.textContent = `MISMATCH (Diff: ${Math.abs(sum - tot).toFixed(1)})`;
-          setBoxState('sum-mismatch');
+          el.inspectorSumStatusBadge.textContent = `Sum ${sumLabel} • MISMATCH (Diff ${Math.abs(sum - tot).toFixed(1)})`;
+          el.inspectorSumStatusBadge.className = 'sum-header-badge sum-mismatch font-mono';
+          sumIsMismatch = true;
         }
       }
-    };
-    updateInspectorSum();
 
-    [el.editQ1, el.editQ2, el.editQ3, el.editQ4, el.editQ5, el.editTotalMarks].forEach(inp => {
-      if (inp) inp.oninput = updateInspectorSum;
-    });
+      // Live duplicate & roster validation
+      const liveRoll = (el.editEnrolment ? el.editEnrolment.value : '').trim().toUpperCase();
+      const hasDupRoll = Boolean(
+        liveRoll && liveRoll !== 'UNKNOWN' && liveRoll !== 'NONE' &&
+        state.processedSheets.some(other => other.id !== sheet.id && (other.final_enrolment || '').trim().toUpperCase() === liveRoll)
+      );
+      if (el.editEnrolment) el.editEnrolment.classList.toggle('roll-duplicate', hasDupRoll);
+      const notInRoster = Boolean(state.rosterList.length > 0 && liveRoll && !state.rosterList.includes(liveRoll));
 
-    // Clickable Total Marks suggestion chip from backend math consistency
-    if (el.totalMarksSuggestion) {
-      el.totalMarksSuggestion.innerHTML = '';
-      const tmSug = sheet.total_marks && sheet.total_marks.suggestion;
-      if (tmSug !== undefined && tmSug !== null && String(tmSug) !== '') {
-        el.totalMarksSuggestion.style.display = 'flex';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'suggestion-chip';
-        btn.textContent = `Suggested from Q1–Q5: Use ${tmSug}`;
-        btn.addEventListener('click', () => {
-          if (el.editTotalMarks) {
-            el.editTotalMarks.value = tmSug;
-            el.editTotalMarks.focus();
-            updateInspectorSum();
-          }
-        });
-        el.totalMarksSuggestion.appendChild(btn);
-      } else {
-        el.totalMarksSuggestion.style.display = 'none';
+      // Live Health Button Status (Green OK / Red Fix It)
+      const blockingReasons = [];
+      if (!liveRoll || liveRoll === 'UNKNOWN' || liveRoll === 'NONE') blockingReasons.push('Missing roll number');
+      if (hasDupRoll) blockingReasons.push('Duplicate roll number in batch');
+      if (notInRoster) blockingReasons.push('Roll number not found in roster');
+      if (invalidQ) blockingReasons.push(invalidQ.reason || 'Q1–Q5 > 14');
+      if (sumIsMismatch) blockingReasons.push('Q1–Q5 sum mismatches Total');
+      if (!totValid) blockingReasons.push('Missing Total Marks');
+      if (sheet.rescan_recommended) blockingReasons.push('Rescan flagged');
+
+      if (el.btnSaveNextFlagged) {
+        if (blockingReasons.length > 0) {
+          el.btnSaveNextFlagged.className = 'btn btn-status-action btn-status-danger';
+          el.btnSaveNextFlagged.textContent = 'Status: Fix It';
+          el.btnSaveNextFlagged.title = `Needs attention: ${blockingReasons.join(' | ')}`;
+        } else {
+          el.btnSaveNextFlagged.className = 'btn btn-status-action btn-status-ok';
+          el.btnSaveNextFlagged.textContent = remainingFlagged > 0
+            ? `Status: OK (Next ${remainingFlagged})`
+            : 'Status: OK (Save)';
+          el.btnSaveNextFlagged.title = 'All checks pass — click or press Ctrl+Enter to confirm';
+        }
       }
-    }
 
-    // Clickable Question cell suggestions (when backend recovered candidate from sum)
-    if (el.qMarksSuggestions) {
-      el.qMarksSuggestions.innerHTML = '';
-      const sugChips = [];
-      qList.forEach((qm, qi) => {
-        const qNum = qm.q || qm.q_number || qm.question || (qi + 1);
-        const cands = Array.isArray(qm.suggestions) && qm.suggestions.length > 0
-          ? qm.suggestions
-          : (qm.suggestion !== undefined && qm.suggestion !== null ? [qm.suggestion] : []);
-        cands.slice(0, 2).forEach(cand => {
-          sugChips.push({ qNum, cand });
-        });
-      });
-      if (sugChips.length > 0) {
-        el.qMarksSuggestions.style.display = 'flex';
-        sugChips.forEach(({ qNum, cand }) => {
+      // Suppress suggestions completely when everything is valid and sum agrees
+      const allValidAndAgree = Boolean(!invalidQ && allQValidPresent && totValid && sumAgrees);
+
+      if (el.totalMarksSuggestion) {
+        el.totalMarksSuggestion.innerHTML = '';
+        const tmSug = sheet.total_marks && sheet.total_marks.suggestion;
+        const tmNum = tmSug !== undefined && tmSug !== null && tmSug !== '' ? Number(tmSug) : NaN;
+        const showTotalSug = !allValidAndAgree && !sumAgrees && Number.isFinite(tmNum) && (!totValid || Math.abs(tmNum - tot) > 0.01);
+        if (showTotalSug) {
+          el.totalMarksSuggestion.style.display = 'flex';
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'suggestion-chip';
-          btn.textContent = `Q${qNum} Suggested: ${cand}`;
+          btn.textContent = `Suggested from Q1–Q5: Use ${tmSug}`;
           btn.addEventListener('click', () => {
-            const targetInput = el[`editQ${qNum}`];
-            if (targetInput) {
-              targetInput.value = cand;
-              targetInput.focus();
-              updateInspectorSum();
+            if (el.editTotalMarks) {
+              el.editTotalMarks.value = tmSug;
+              el.editTotalMarks.focus();
+              updateInspectorLiveState(false);
             }
           });
-          el.qMarksSuggestions.appendChild(btn);
-        });
-      } else {
+          el.totalMarksSuggestion.appendChild(btn);
+        } else {
+          el.totalMarksSuggestion.style.display = 'none';
+        }
+      }
+
+      // Adaptive Q1..Q5 column vs tray suggestions
+      for (let qn = 1; qn <= 5; qn++) {
+        const box = el[`sugQ${qn}`];
+        if (box) {
+          box.innerHTML = '';
+          box.style.display = 'none';
+        }
+      }
+      if (el.qMarksSuggestions) {
+        el.qMarksSuggestions.innerHTML = '';
         el.qMarksSuggestions.style.display = 'none';
       }
-    }
 
-    // Reasons list (deduplicated)
+      if (!allValidAndAgree && !sumIsGrace) {
+        const colCands = {};
+        const affectedCols = [];
+        for (let qn = 1; qn <= 5; qn++) {
+          const list = computeCandidateValuesForQ(getQObj(qn), qn, qNums, totValid ? tot : null, 14);
+          if (list.length > 0) {
+            colCands[qn] = list;
+            affectedCols.push(qn);
+          }
+        }
+
+        const applySuggestedQ = (qn, val) => {
+          const inp = el[`editQ${qn}`];
+          if (inp) {
+            inp.value = val;
+            activeInspectorFocusedQ = qn;
+            inp.focus();
+            updateInspectorLiveState(false);
+          }
+        };
+
+        if (affectedCols.length >= 1 && affectedCols.length <= 2) {
+          // Case A: 1-2 columns -> clean compact pills right inside that exact Q column
+          affectedCols.forEach(qn => {
+            const colEl = el[`sugQ${qn}`];
+            if (!colEl) return;
+            colEl.style.display = 'flex';
+            colCands[qn].slice(0, 2).forEach(cand => {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'qmark-col-chip';
+              btn.textContent = String(cand);
+              btn.title = `Apply Q${qn} = ${cand}`;
+              btn.addEventListener('click', () => applySuggestedQ(qn, cand));
+              colEl.appendChild(btn);
+            });
+          });
+        } else if (affectedCols.length >= 3) {
+          // Case B: 3-5 columns -> indicator dots on each affected column + focus-linked bottom tray
+          const trayQ = affectedCols.includes(activeInspectorFocusedQ) ? activeInspectorFocusedQ : affectedCols[0];
+          affectedCols.forEach(qn => {
+            const colEl = el[`sugQ${qn}`];
+            if (!colEl) return;
+            colEl.style.display = 'flex';
+            const ind = document.createElement('button');
+            ind.type = 'button';
+            ind.className = 'qmark-dot-ind';
+            ind.textContent = `${colCands[qn].length} tip${colCands[qn].length > 1 ? 's' : ''}`;
+            ind.title = `Show suggestions for Q${qn}`;
+            ind.addEventListener('click', () => {
+              activeInspectorFocusedQ = qn;
+              if (el[`editQ${qn}`]) el[`editQ${qn}`].focus();
+              updateInspectorLiveState(false);
+            });
+            colEl.appendChild(ind);
+          });
+          if (el.qMarksSuggestions && colCands[trayQ]) {
+            el.qMarksSuggestions.style.display = 'flex';
+            colCands[trayQ].forEach(cand => {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'suggestion-chip';
+              btn.textContent = `Q${trayQ}: ${cand}`;
+              btn.addEventListener('click', () => applySuggestedQ(trayQ, cand));
+              el.qMarksSuggestions.appendChild(btn);
+            });
+          }
+        }
+      }
+    };
+
+    updateInspectorLiveState(false);
+
+    [el.editEnrolment, el.editTotalMarks].forEach(inp => {
+      if (inp) inp.oninput = () => updateInspectorLiveState(false);
+    });
+    [1, 2, 3, 4, 5].forEach(qn => {
+      const inp = el[`editQ${qn}`];
+      if (inp) {
+        inp.onfocus = () => {
+          activeInspectorFocusedQ = qn;
+          focusOverlayField(`q${qn}`, true);
+          updateInspectorLiveState(false);
+        };
+        inp.oninput = () => updateInspectorLiveState(true);
+      }
+    });
+
+    // Reasons list (Verified by teacher when confirmed cleanly, else deduplicated active reasons)
     el.inspectorReasonsList.innerHTML = '';
     const inspectorReasons = summarizeSheetReasons(sheet.review_reasons, sheet.rescan_recommended, 4);
-    if (inspectorReasons.unique.length > 0) {
+    if (sheet.verified_clean && inspectorReasons.unique.length === 0 && !sheet.rescan_recommended) {
+      const div = document.createElement('div');
+      div.className = 'reason-tag reason-verified';
+      div.style.padding = '6px 10px';
+      div.textContent = 'Verified by teacher';
+      el.inspectorReasonsList.appendChild(div);
+    } else if (inspectorReasons.unique.length > 0) {
       inspectorReasons.unique.forEach(item => {
         const div = document.createElement('div');
         const cls = item.cat === 'rescan' ? 'reason-rescan' : (item.cat === 'check' ? 'reason-check' : 'reason-info');
@@ -3095,13 +3773,6 @@
       el.inspectorReasonsList.innerHTML = '<span class="text-muted" style="font-size: 0.85rem;">All fields clean and verified.</span>';
     }
 
-    const remainingFlagged = countFlaggedExcluding(index);
-    if (el.btnSaveNextFlagged) {
-      el.btnSaveNextFlagged.textContent = remainingFlagged > 0
-        ? `Save & Next Flagged (${remainingFlagged})`
-        : 'Save & Finish';
-    }
-
     el.sheetNavIndex.textContent = `${index + 1} / ${state.processedSheets.length}`;
     el.btnPrevSheet.disabled = index === 0;
     el.btnNextSheet.disabled = index === state.processedSheets.length - 1;
@@ -3111,7 +3782,20 @@
 
   function commitInspectorChanges() {
     const sheet = state.processedSheets[state.currentInspectIndex];
-    if (!sheet) return;
+    if (!sheet) return false;
+    for (let n = 1; n <= 5; n++) {
+      const inp = el[`editQ${n}`];
+      const chk = sanitizeAndValidateQMark(inp ? inp.value : '', 14);
+      if (!chk.valid) {
+        if (inp) {
+          inp.classList.add('q-input-invalid');
+          inp.focus();
+        }
+        showToast(chk.reason || `Fix Q${n} marks (0–14) before saving.`);
+        return false;
+      }
+    }
+
     sheet.final_enrolment = el.editEnrolment.value.trim().toUpperCase();
     sheet.final_total_marks = el.editTotalMarks.value.trim();
     if (el.editQ1) sheet.q1 = el.editQ1.value.trim();
@@ -3127,12 +3811,13 @@
     renderReviewDashboard();
     saveCurrentBatchToHistory();
     showToast(`Sheet #${sheet.id} confirmed and saved.`);
+    return true;
   }
 
   if (el.btnSaveNextFlagged) {
     el.btnSaveNextFlagged.addEventListener('click', () => {
       const curIdx = state.currentInspectIndex;
-      commitInspectorChanges();
+      if (!commitInspectorChanges()) return;
       const nextFlagged = findNextFlaggedIndex(curIdx);
       if (nextFlagged !== -1 && nextFlagged !== curIdx) {
         openInspector(nextFlagged);
@@ -3143,7 +3828,7 @@
   }
 
   el.btnSaveInspector.addEventListener('click', () => {
-    commitInspectorChanges();
+    if (!commitInspectorChanges()) return;
     if (state.currentInspectIndex < state.processedSheets.length - 1) {
       openInspector(state.currentInspectIndex + 1);
     } else {
@@ -3153,34 +3838,7 @@
 
   if (el.btnDeleteSheetInspector) {
     el.btnDeleteSheetInspector.addEventListener('click', async () => {
-      const idx = state.currentInspectIndex;
-      const sheet = state.processedSheets[idx];
-      if (!sheet) return;
-      if (!confirm(`Delete Sheet #${sheet.id} (${sheet.filename || sheet.final_enrolment || 'this sheet'}) from this batch?`)) {
-        return;
-      }
-      state.processedSheets.splice(idx, 1);
-      evaluateBatchLevelQuality();
-      renderReviewDashboard();
-      if (state.processedSheets.length === 0) {
-        if (state.currentBatchId) {
-          try {
-            await fetch(`${state.apiBaseUrl}/v2/history/${encodeURIComponent(state.currentBatchId)}`, {
-              method: 'DELETE',
-              headers: { 'X-API-Key': state.apiKey },
-            });
-          } catch (err) {}
-          state.currentBatchId = null;
-          loadRecentBatches();
-        }
-        showToast(`Deleted Sheet #${sheet.id}; empty batch removed from history.`);
-        el.inspectorModal.style.display = 'none';
-      } else {
-        await saveCurrentBatchToHistory();
-        showToast(`Deleted Sheet #${sheet.id} from batch.`);
-        const nextIdx = Math.min(idx, state.processedSheets.length - 1);
-        openInspector(nextIdx);
-      }
+      await deleteSheetAtIndex(state.currentInspectIndex, { reopenInspector: true });
     });
   }
 
@@ -3244,71 +3902,183 @@
     pendingExportAction = null;
   });
 
-  function performExportCsv() {
-    if (state.processedSheets.length === 0) {
-      showToast('No records to export.');
-      return;
-    }
-
-    const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const csvContent = '\uFEFF' + buildResultsCSV(state.processedSheets, state.subjectCodeDeclared);
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  function triggerBlobDownload(blob, filename) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-
-    const dateStr = new Date().toISOString().slice(0, 10);
     link.href = url;
-    link.download = `${subject}_${dateStr}.csv`;
+    link.download = filename;
     link.click();
     URL.revokeObjectURL(url);
-
-    showToast(`Exported ${state.processedSheets.length} records to CSV.`);
   }
 
-  el.btnExportCsv.addEventListener('click', () => {
-    checkReviewBeforeExport('CSV', performExportCsv);
-  });
+  function closeExportDropdown() {
+    if (el.exportDropdownMenu) el.exportDropdownMenu.style.display = 'none';
+    if (el.btnExportDropdownToggle) el.btnExportDropdownToggle.setAttribute('aria-expanded', 'false');
+  }
 
-  function performExportCoXlsx() {
-    if (state.processedSheets.length === 0) {
-      showToast('No records to export.');
-      return;
-    }
+  if (el.btnExportDropdownToggle && el.exportDropdownMenu) {
+    el.btnExportDropdownToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = el.exportDropdownMenu.style.display !== 'none';
+      el.exportDropdownMenu.style.display = isOpen ? 'none' : 'block';
+      el.btnExportDropdownToggle.setAttribute('aria-expanded', String(!isOpen));
+    });
+    document.addEventListener('click', (e) => {
+      if (el.exportDropdownWrap && !el.exportDropdownWrap.contains(e.target)) {
+        closeExportDropdown();
+      }
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeExportDropdown();
+    });
+  }
 
+  function syncCoConfigFromInputs() {
     if (el.inputCoMaxMarks) state.coConfig.maxMarks = parseFloat(el.inputCoMaxMarks.value) || 14;
     if (el.inputCoL3Pct) state.coConfig.l3Pct = parseFloat(el.inputCoL3Pct.value) || 65;
     if (el.inputCoL2Pct) state.coConfig.l2Pct = parseFloat(el.inputCoL2Pct.value) || 50;
     state.coConfig = normalizeCoConfig(state.coConfig);
     persistCoConfig(state.coConfig);
+  }
 
-    const xlsxBytes = buildCOWorkbookXlsx(
-      state.processedSheets,
-      state.subjectCodeDeclared,
-      state.rosterDetails,
-      state.coConfig,
-      state.examName
-    );
+  function performExportCsv() {
+    if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
+    const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const csvContent = '\uFEFF' + buildResultsCSV(state.processedSheets, state.subjectCodeDeclared);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }), `${subject}_${dateStr}.csv`);
+    showToast(`Exported ${state.processedSheets.length} records to Marks CSV.`);
+  }
+
+  function performExportMarksXlsx() {
+    if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
+    const bytes = buildMarksWorkbookXlsx(state.processedSheets, state.subjectCodeDeclared, state.rosterDetails, state.examName);
     const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
     const dateStr = new Date().toISOString().slice(0, 10);
-    const blob = new Blob(
-      [xlsxBytes],
-      { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+    triggerBlobDownload(
+      new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+      `${subject}_Marks_Register_${dateStr}.xlsx`
     );
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${subject}_CO_Attainment_${dateStr}.xlsx`;
-    link.click();
-    URL.revokeObjectURL(url);
-
-    showToast(`Exported CO Attainment report for ${state.processedSheets.length} students.`);
+    showToast(`Exported Marks Excel register for ${state.processedSheets.length} students.`);
   }
 
-  if (el.btnExportCoXlsx) {
-    el.btnExportCoXlsx.addEventListener('click', () => {
-      checkReviewBeforeExport('XLSX', performExportCoXlsx);
-    });
+  function performExportMarksPdf() {
+    if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
+    const pdfBytes = buildMarksReportPdf(state.processedSheets, state.subjectCodeDeclared, state.rosterDetails, state.examName);
+    const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(new Blob([pdfBytes], { type: 'application/pdf' }), `${subject}_Marks_Report_${dateStr}.pdf`);
+    showToast(`Exported Marks Register PDF for ${state.processedSheets.length} students.`);
   }
+
+  async function resolveSheetJpegForPdf(sheet) {
+    const srcObj = sheet.file || sheet.thumbUrl;
+    if (!srcObj) return null;
+    const objUrl = (typeof srcObj === 'string') ? srcObj : URL.createObjectURL(srcObj);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = reject;
+        im.src = objUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || img.width || 1200;
+      canvas.height = img.naturalHeight || img.height || 1600;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0);
+      const dataUri = canvas.toDataURL('image/jpeg', 0.88);
+      const b64 = dataUri.split(',')[1] || '';
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return {
+        filename: sheet.filename || `sheet_${sheet.id}.jpg`,
+        roll: sheet.final_enrolment || '-',
+        total: sheet.final_total_marks ?? '-',
+        jpegBytes: bytes,
+        width: canvas.width,
+        height: canvas.height,
+      };
+    } catch (e) {
+      return null;
+    } finally {
+      if (typeof srcObj !== 'string') {
+        try { URL.revokeObjectURL(objUrl); } catch (e) {}
+      }
+    }
+  }
+
+  async function performExportSheetsPdf() {
+    if (state.processedSheets.length === 0) { showToast('No cover sheets to export.'); return; }
+    showToast(`Building scanned cover sheets PDF (${state.processedSheets.length} pages)...`);
+    const resolved = [];
+    for (const sheet of state.processedSheets) {
+      const item = await resolveSheetJpegForPdf(sheet);
+      if (item) resolved.push(item);
+    }
+    if (resolved.length === 0) {
+      showToast('No sheet images available to include in binder PDF.');
+      return;
+    }
+    const pdfBytes = buildCoverSheetBinderPdf(resolved, state.examName, state.subjectCodeDeclared);
+    const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(new Blob([pdfBytes], { type: 'application/pdf' }), `${subject}_Cover_Sheets_${dateStr}.pdf`);
+    showToast(`Exported ${resolved.length}-page cover sheets binder PDF.`);
+  }
+
+  function performExportCoXlsx() {
+    if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
+    syncCoConfigFromInputs();
+    const xlsxBytes = buildCOWorkbookXlsx(state.processedSheets, state.subjectCodeDeclared, state.rosterDetails, state.coConfig, state.examName);
+    const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(
+      new Blob([xlsxBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+      `${subject}_CO_Attainment_${dateStr}.xlsx`
+    );
+    showToast(`Exported CO Attainment workbook for ${state.processedSheets.length} students.`);
+  }
+
+  function performExportCoCsv() {
+    if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
+    syncCoConfigFromInputs();
+    const csvContent = '\uFEFF' + buildCoAttainmentCsv(state.processedSheets, state.subjectCodeDeclared, state.rosterDetails, state.coConfig, state.examName);
+    const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }), `${subject}_CO_Attainment_${dateStr}.csv`);
+    showToast('Exported CO Attainment summary & student CSV.');
+  }
+
+  function performExportCoPdf() {
+    if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
+    syncCoConfigFromInputs();
+    const pdfBytes = buildCoReportPdf(state.processedSheets, state.subjectCodeDeclared, state.rosterDetails, state.coConfig, state.examName);
+    const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(new Blob([pdfBytes], { type: 'application/pdf' }), `${subject}_CO_Report_${dateStr}.pdf`);
+    showToast('Exported CO Attainment PDF report.');
+  }
+
+  [
+    [el.btnExportCsv, 'CSV', performExportCsv],
+    [el.btnExportMarksXlsx, 'MARKS_XLSX', performExportMarksXlsx],
+    [el.btnExportMarksPdf, 'MARKS_PDF', performExportMarksPdf],
+    [el.btnExportSheetsPdf, 'SHEETS_PDF', performExportSheetsPdf],
+    [el.btnExportCoXlsx, 'CO_XLSX', performExportCoXlsx],
+    [el.btnExportCoCsv, 'CO_CSV', performExportCoCsv],
+    [el.btnExportCoPdf, 'CO_PDF', performExportCoPdf],
+  ].forEach(([btn, tag, handler]) => {
+    if (btn) {
+      btn.addEventListener('click', () => {
+        closeExportDropdown();
+        checkReviewBeforeExport(tag, handler);
+      });
+    }
+  });
 
   // "New Batch" Nav button handler
   el.btnNewBatchNav.addEventListener('click', () => {
@@ -3389,12 +4159,178 @@
   window.addEventListener('click', (e) => {
     if (e.target === el.inspectorModal) el.inspectorModal.style.display = 'none';
     if (e.target === el.coSettingsModal) closeCoSettingsModal();
+    if (e.target === el.releaseNotesModal) el.releaseNotesModal.style.display = 'none';
   });
+
+  // ============================================================================
+  // Desktop Auto-Update Banner & Release Notes Coordinator
+  // ============================================================================
+  let latestUpdateStatus = null;
+
+  function renderUpdateStatusUI(st) {
+    latestUpdateStatus = st;
+    if (!el.updateBanner || !st) return;
+
+    const showBanner = Boolean(st.update_available) && !Boolean(st.banner_dismissed);
+    if (!showBanner) {
+      el.updateBanner.style.display = 'none';
+    } else {
+      el.updateBanner.style.display = 'block';
+      const stateMsg = st.download_state === 'downloading'
+        ? 'Downloading & verifying installer...'
+        : st.download_state === 'ready_to_install'
+        ? 'Verified installer ready'
+        : st.download_state === 'installing'
+        ? 'Restarting to install update...'
+        : st.download_state === 'error'
+        ? `Update error: ${st.error || 'failed'}`
+        : `you have v${st.current_version}`;
+      if (el.updateBannerText) {
+        el.updateBannerText.textContent = `ExamScan v${st.latest_version} available (${stateMsg})`;
+      }
+      if (el.btnInstallUpdateNow) {
+        const busy = st.download_state === 'downloading' || st.download_state === 'installing';
+        el.btnInstallUpdateNow.disabled = busy || !st.can_install_now;
+        el.btnInstallUpdateNow.textContent = !st.can_install_now
+          ? 'Finish Jobs First'
+          : busy
+          ? 'Updating...'
+          : 'Update Now';
+      }
+    }
+
+    if (el.releaseNotesModal && el.releaseNotesModal.style.display !== 'none') {
+      populateReleaseNotesModal(st);
+    }
+  }
+
+  function populateReleaseNotesModal(st) {
+    if (!st) return;
+    if (el.releaseNotesTitle) {
+      el.releaseNotesTitle.textContent = `ExamScan Desktop v${st.latest_version || st.current_version}`;
+    }
+    if (el.releaseNotesVersionMeta) {
+      const sizeMb = st.size_bytes ? ` (${(st.size_bytes / (1024 * 1024)).toFixed(1)} MB)` : '';
+      el.releaseNotesVersionMeta.textContent =
+        `Installed: v${st.current_version} -> Available: v${st.latest_version || st.current_version}${sizeMb}`;
+    }
+    if (el.releaseNotesList) {
+      const notes = Array.isArray(st.release_notes) && st.release_notes.length > 0
+        ? st.release_notes
+        : ['Maintenance and reliability improvements.'];
+      el.releaseNotesList.innerHTML = notes.map(n => `<li>${escapeHtml(String(n))}</li>`).join('');
+    }
+    if (el.releaseUpdateStateBox) {
+      if (!st.can_install_now) {
+        el.releaseUpdateStateBox.style.display = 'block';
+        el.releaseUpdateStateBox.textContent =
+          `Waiting for ${st.active_jobs} active OCR job(s) to finish before installing.`;
+      } else if (st.error) {
+        el.releaseUpdateStateBox.style.display = 'block';
+        el.releaseUpdateStateBox.textContent = `Last update error: ${st.error}`;
+      } else if (st.download_state === 'downloading' || st.download_state === 'installing') {
+        el.releaseUpdateStateBox.style.display = 'block';
+        el.releaseUpdateStateBox.textContent = 'Downloading & verifying SHA-256 signature...';
+      } else {
+        el.releaseUpdateStateBox.style.display = 'none';
+      }
+    }
+    if (el.btnReleaseInstallNow) {
+      const busy = st.download_state === 'downloading' || st.download_state === 'installing';
+      el.btnReleaseInstallNow.disabled = busy || !st.can_install_now;
+    }
+  }
+
+  async function pollUpdateStatus() {
+    try {
+      const resp = await fetch(`${state.apiBaseUrl}/v2/system/update-status`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (resp.ok) {
+        const st = await resp.json();
+        renderUpdateStatusUI(st);
+      }
+    } catch (e) {}
+  }
+
+  async function sendUpdateAction(action) {
+    try {
+      const resp = await fetch(`${state.apiBaseUrl}/v2/system/update-action`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': state.apiKey,
+        },
+        body: JSON.stringify({
+          action,
+          version: latestUpdateStatus ? latestUpdateStatus.latest_version : null,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showToast(data.detail || `Update action '${action}' blocked.`);
+        return;
+      }
+      if (data.status) {
+        renderUpdateStatusUI(data.status);
+      }
+      if (action === 'install') {
+        showToast('Downloading verified update in background. App will restart shortly.');
+        setTimeout(pollUpdateStatus, 1500);
+        setTimeout(pollUpdateStatus, 4000);
+      } else if (action === 'skip') {
+        showToast('Skipped this version. You can still update later from the tray menu.');
+      }
+    } catch (e) {
+      showToast('Failed to send update command to local server.');
+    }
+  }
+
+  if (el.btnViewReleaseNotes) {
+    el.btnViewReleaseNotes.addEventListener('click', () => {
+      if (!latestUpdateStatus) return;
+      populateReleaseNotesModal(latestUpdateStatus);
+      if (el.releaseNotesModal) el.releaseNotesModal.style.display = 'flex';
+    });
+  }
+  if (el.btnCloseReleaseNotes) {
+    el.btnCloseReleaseNotes.addEventListener('click', () => {
+      if (el.releaseNotesModal) el.releaseNotesModal.style.display = 'none';
+    });
+  }
+  if (el.btnInstallUpdateNow) {
+    el.btnInstallUpdateNow.addEventListener('click', () => sendUpdateAction('install'));
+  }
+  if (el.btnReleaseInstallNow) {
+    el.btnReleaseInstallNow.addEventListener('click', () => sendUpdateAction('install'));
+  }
+  if (el.btnSkipUpdate) {
+    el.btnSkipUpdate.addEventListener('click', () => sendUpdateAction('skip'));
+  }
+  if (el.btnReleaseSkipVersion) {
+    el.btnReleaseSkipVersion.addEventListener('click', () => {
+      if (el.releaseNotesModal) el.releaseNotesModal.style.display = 'none';
+      sendUpdateAction('skip');
+    });
+  }
+  if (el.btnDismissUpdateBanner) {
+    el.btnDismissUpdateBanner.addEventListener('click', () => sendUpdateAction('dismiss'));
+  }
+
+  setTimeout(pollUpdateStatus, 1200);
+  setInterval(pollUpdateStatus, 15000);
 
   if (typeof window !== 'undefined') {
     window.buildResultsCSV = buildResultsCSV;
+    window.buildMarksWorkbookXlsx = buildMarksWorkbookXlsx;
+    window.buildCoAttainmentCsv = buildCoAttainmentCsv;
+    window.buildMarksReportPdf = buildMarksReportPdf;
+    window.buildCoReportPdf = buildCoReportPdf;
+    window.buildCoverSheetBinderPdf = buildCoverSheetBinderPdf;
     window.buildCOWorkbookXlsx = buildCOWorkbookXlsx;
     window.computeCoAttainment = computeCoAttainment;
     window.normalizeCoConfig = normalizeCoConfig;
+    window.sanitizeAndValidateQMark = sanitizeAndValidateQMark;
   }
 })();
