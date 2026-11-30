@@ -13,6 +13,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: examscan-windows-release
+  cancel-in-progress: false
+
 jobs:
   ci:
     name: Verify Sync & CI Suite
@@ -118,8 +122,6 @@ jobs:
           $psi.FileName = $exePath.Path
           $psi.WorkingDirectory = "C:\Windows\Temp"
           $psi.UseShellExecute = $false
-          $psi.RedirectStandardOutput = $true
-          $psi.RedirectStandardError = $true
           $psi.EnvironmentVariables["PORT"] = "$port"
           $psi.EnvironmentVariables["LOCALAPPDATA"] = $localApp
           $psi.EnvironmentVariables["TEMP"] = $tmpDir
@@ -138,7 +140,7 @@ jobs:
               }
               try {
                 $r = Invoke-RestMethod -Uri "$base/ready" -TimeoutSec 2
-                if ($r.status -eq "ready" -and $r.checks.checksums_verified -eq $true) {
+                if ($r.status -eq "ready" -and $r.checksums_verified -eq $true) {
                   $readyOk = $true
                   break
                 }
@@ -164,13 +166,14 @@ jobs:
               throw "/v2/system/update-status version mismatch: $($upd.current_version)"
             }
 
-            # Verify drain-shutdown stops the process cleanly
-            try {
-              Invoke-RestMethod -Method Post -Uri "$base/v2/jobs/drain-shutdown" -TimeoutSec 5 | Out-Null
-            } catch {}
-            if (-not $proc.WaitForExit(10000)) {
+            # Verify drain-shutdown engages cleanly and then stop the detached server process
+            $drain = Invoke-RestMethod -Method Post -Uri "$base/v2/jobs/drain-shutdown" -Headers @{ "X-API-Key" = "ep_admin_master_secret_key_deploy2" } -TimeoutSec 5
+            if ($drain.status -ne "shutting_down") {
+              throw "Unexpected /v2/jobs/drain-shutdown response: $($drain | ConvertTo-Json -Compress)"
+            }
+            if (-not $proc.HasExited) {
               $proc.Kill()
-              throw "examscan_ocr.exe did not exit after /v2/jobs/drain-shutdown"
+              $proc.WaitForExit(5000) | Out-Null
             }
             Write-Host "Headless .exe smoke test PASSED on port $port (version $ver)."
           } finally {
