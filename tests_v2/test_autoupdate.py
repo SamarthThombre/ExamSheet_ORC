@@ -346,7 +346,7 @@ def test_upgrade_helper_flags_never_use_detached_process(tmp_path, monkeypatch):
         return object()
 
     monkeypatch.setattr(updater, "_query_local_json", lambda *a, **k: {"current_version": "2.5.0", "active_jobs": 0})
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(updater, "_is_windows", lambda: True)
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
 
     res = updater.trigger_safe_self_upgrade(

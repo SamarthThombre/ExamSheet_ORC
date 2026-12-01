@@ -230,6 +230,7 @@ def parse_launch_args(
     parser.add_argument("--no-tray", action="store_true")
     parser.add_argument("--no-autostart", action="store_true")
     parser.add_argument("--minimized", action="store_true")
+    parser.add_argument("--supervised", action="store_true")
     opts, _ = parser.parse_known_args(list(argv) if argv is not None else None)
 
     e = env if env is not None else os.environ
@@ -466,7 +467,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             )
             tray_app.start()
 
-    if updater_mod is not None:
+    is_supervised = bool(getattr(opts, "supervised", False)) or (
+        os.environ.get("EXAMSCAN_SUPERVISED", "").lower() in {"1", "true", "yes"}
+    )
+    if updater_mod is not None and not is_supervised:
         threading.Thread(target=_update_worker_loop, name="ExamScanUpdater", daemon=True).start()
 
     try:

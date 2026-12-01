@@ -75,7 +75,7 @@ def build_server_command(
 ) -> list[str]:
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
     exe = executable or sys.executable
-    args = ["--server", "--host", str(host), "--port", str(int(port)), "--no-tray", "--no-browser"]
+    args = ["--server", "--supervised", "--host", str(host), "--port", str(int(port)), "--no-tray", "--no-browser"]
     if is_frozen:
         return [exe, *args]
     launcher_path = str(Path(__file__).resolve().parent / "desktop_launcher.py")
@@ -226,6 +226,7 @@ class ExamScanControlPanel:
         self._shown_hide_balloon = False
         self._log_file_pos = 0
         self._exiting = False
+        self._update_in_progress = False
 
         self.updater_mod = _load_local_module("examscan_updater", "updater.py")
         self.tray_cls = None
@@ -298,6 +299,7 @@ class ExamScanControlPanel:
             env["PORT"] = str(self.port)
             env["EXAMSCAN_NO_TRAY"] = "1"
             env["EXAMSCAN_NO_BROWSER"] = "1"
+            env["EXAMSCAN_SUPERVISED"] = "1"
 
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
             log_fp = open(self.log_path, "a", encoding="utf-8", buffering=1)
@@ -529,14 +531,24 @@ class ExamScanControlPanel:
         threading.Thread(target=_run, daemon=True).start()
 
     def trigger_update_install(self) -> None:
-        if self.updater_mod is None:
+        if self.updater_mod is None or self._update_in_progress:
             return
         if self._active_jobs > 0:
             self.append_supervisor_log(f"WARNING: Cannot install update while {self._active_jobs} OCR job(s) are active.")
             return
+        self._update_in_progress = True
 
         def _run():
             try:
+                if self._is_worker_alive():
+                    upd = self._query_json("/v2/system/update-status", timeout=2.0)
+                    live_jobs = int((upd or {}).get("active_jobs", self._active_jobs))
+                    if live_jobs > 0:
+                        self._active_jobs = live_jobs
+                        self.append_supervisor_log(f"WARNING: Cannot install update while {live_jobs} OCR job(s) are active.")
+                        self._enqueue("refresh_state", None)
+                        return
+
                 status = self.updater_mod.check_for_updates(current_version=self.version, force=True)
                 self._enqueue("update_status", status)
                 if not status.get("installer_url"):
@@ -547,10 +559,10 @@ class ExamScanControlPanel:
                 inst_path = self.updater_mod.download_and_verify_installer(status)
                 self.append_supervisor_log("Installer verified. Stopping server to release locks...")
 
-                # Stop --server child FIRST synchronously inside this worker thread
+                # Stop --server child FIRST synchronously inside this worker thread (force=True skips off-thread Tk messagebox)
                 if self._is_worker_alive():
                     done_ev = threading.Event()
-                    self.stop_server(force=False, on_done=done_ev.set)
+                    self.stop_server(force=True, on_done=done_ev.set)
                     done_ev.wait(timeout=12.0)
 
                 relaunch_exe = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
@@ -569,6 +581,8 @@ class ExamScanControlPanel:
                 st.update({"download_state": "error", "error": str(exc)})
                 self.updater_mod.save_status(st)
                 self._enqueue("update_status", st)
+            finally:
+                self._update_in_progress = False
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -777,6 +791,10 @@ class ExamScanControlPanel:
 
         for line in tail_log_lines(self.log_path, max_lines=200):
             self._append_log_widget(line)
+        try:
+            self._log_file_pos = self.log_path.stat().st_size if self.log_path.is_file() else 0
+        except Exception:
+            self._log_file_pos = 0
 
         # 5. Bottom Footer
         footer = tk.Frame(root, bg="#f1f5f9", padx=12, pady=8)
@@ -834,7 +852,7 @@ class ExamScanControlPanel:
                             pass
                     root.quit()
                     return
-            if not self._stop_event.is_set() or self._worker_proc is not None:
+            if not self._stop_event.is_set() or self._is_worker_alive():
                 root.after(150, _drain_ui_queue)
 
         root.after(150, _drain_ui_queue)

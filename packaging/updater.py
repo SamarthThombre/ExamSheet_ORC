@@ -351,6 +351,10 @@ def _query_local_json(url: str, headers: Optional[dict[str, str]] = None, method
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def get_windows_upgrade_creationflags() -> int:
     """
     Use CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP instead of DETACHED_PROCESS.
@@ -462,7 +466,7 @@ def trigger_safe_self_upgrade(
     except Exception:
         pass
 
-    if not dry_run and os.name == "nt":
+    if not dry_run and _is_windows():
         creationflags = get_windows_upgrade_creationflags()
         subprocess.Popen(
             [

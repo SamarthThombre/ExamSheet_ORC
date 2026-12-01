@@ -38,10 +38,11 @@ def test_parse_launch_args_gui_vs_server():
     assert opts.minimized is False
 
     mode_srv, opts_srv = launcher.parse_launch_args(
-        ["--server", "--host", "127.0.0.1", "--port", "8015", "--no-browser"],
+        ["--server", "--supervised", "--host", "127.0.0.1", "--port", "8015", "--no-browser"],
         env={},
     )
     assert mode_srv == "server"
+    assert opts_srv.supervised is True
     assert opts_srv.host == "127.0.0.1"
     assert opts_srv.port == 8015
     assert opts_srv.no_browser is True
@@ -70,12 +71,13 @@ def test_build_server_command_and_update_summary():
     cmd_dev = control_panel.build_server_command("127.0.0.1", 8003, frozen=False, executable="python.exe")
     assert cmd_dev[0] == "python.exe"
     assert cmd_dev[1].endswith("desktop_launcher.py")
-    assert "--server" in cmd_dev and "--no-tray" in cmd_dev and "--no-browser" in cmd_dev
+    assert "--server" in cmd_dev and "--supervised" in cmd_dev and "--no-tray" in cmd_dev and "--no-browser" in cmd_dev
 
     cmd_frozen = control_panel.build_server_command("127.0.0.1", 8000, frozen=True, executable="C:\\ExamScan\\examscan_ocr.exe")
     assert cmd_frozen == [
         "C:\\ExamScan\\examscan_ocr.exe",
         "--server",
+        "--supervised",
         "--host",
         "127.0.0.1",
         "--port",
