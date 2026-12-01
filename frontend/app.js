@@ -246,11 +246,11 @@
     };
   }
 
-  function buildResultsCSV(sheets, declaredSubjectCode) {
+  function buildResultsCSV(sheets, declaredSubjectCode, rosterDetails) {
     const headers = [
-      'filename',
       'subject_code',
       'enrolment_no',
+      'student_name',
       'marks',
       'q1',
       'q2',
@@ -259,6 +259,7 @@
       'q5'
     ];
 
+    const detailsMap = rosterDetails || {};
     const escapeCsv = (val) => {
       if (val === null || val === undefined) return '';
       const str = String(val);
@@ -269,9 +270,11 @@
     };
 
     const rows = (sheets || []).map(s => {
-      const filename = s.filename || '';
       const subjectCode = declaredSubjectCode || (s.subject_code ? (s.subject_code.matched_code || s.subject_code.value || '') : '');
       const enrolmentNo = s.final_enrolment || '';
+      const rollKey = String(enrolmentNo).trim().toUpperCase();
+      const rInfo = (rollKey && detailsMap[rollKey]) ? detailsMap[rollKey] : {};
+      const studentName = (s.student_name || rInfo.name || '').trim();
       const marks = s.final_total_marks !== undefined && s.final_total_marks !== null ? s.final_total_marks : '';
       const q1 = (s.q1 !== undefined && s.q1 !== null) ? s.q1 : '';
       const q2 = (s.q2 !== undefined && s.q2 !== null) ? s.q2 : '';
@@ -280,9 +283,9 @@
       const q5 = (s.q5 !== undefined && s.q5 !== null) ? s.q5 : '';
 
       return [
-        escapeCsv(filename),
         escapeCsv(subjectCode),
         escapeCsv(enrolmentNo),
+        escapeCsv(studentName),
         escapeCsv(marks),
         escapeCsv(q1),
         escapeCsv(q2),
@@ -889,14 +892,55 @@
     return out;
   }
 
+  function estimateHelveticaCharWidth(ch) {
+    if (ch === 'W') return 0.944;
+    if (ch === 'M' || ch === 'm') return 0.833;
+    if (ch === 'w' || ch === '@' || ch === '%') return 0.778;
+    if ('GOQ'.includes(ch)) return 0.778;
+    if ('CDHNRU'.includes(ch)) return 0.722;
+    if ('ABEKPSVXY'.includes(ch)) return 0.667;
+    if ('FTZ'.includes(ch)) return 0.611;
+    if ('JL'.includes(ch)) return 0.556;
+    if (ch === 'I') return 0.278;
+    if (' .,:;!\'|ijl()[]`'.includes(ch)) return 0.278;
+    if ('ftr"\\/-'.includes(ch)) return 0.333;
+    if ('0123456789'.includes(ch)) return 0.556;
+    if (ch >= 'A' && ch <= 'Z') return 0.68;
+    if (ch >= 'a' && ch <= 'z') return 0.556;
+    return 0.6;
+  }
+
+  function truncatePdfCell(val, maxChars, maxWidthPt = 0, fontSize = 8.4, bold = false) {
+    let s = toPdfAscii(val === null || val === undefined ? '-' : String(val)).trim() || '-';
+    if (maxChars && s.length > maxChars) {
+      s = s.slice(0, Math.max(1, maxChars - 3)).trimEnd() + '...';
+    }
+    if (maxWidthPt > 0 && fontSize > 0) {
+      const scale = fontSize * (bold ? 1.08 : 1.0);
+      const widthOf = (str) => {
+        let units = 0;
+        for (let i = 0; i < str.length; i++) units += estimateHelveticaCharWidth(str[i]);
+        return units * scale;
+      };
+      if (widthOf(s) > maxWidthPt) {
+        const base = s.endsWith('...') ? s.slice(0, -3) : s;
+        let end = base.length;
+        while (end > 1 && widthOf(base.slice(0, end).trimEnd() + '...') > maxWidthPt) {
+          end--;
+        }
+        s = base.slice(0, Math.max(1, end)).trimEnd() + '...';
+      }
+    }
+    return s;
+  }
+
   function buildTextLinesPdf(pageDefs) {
-    // pageDefs: Array<{ title, subtitle, lines: Array<{ text, bold?, size?, yOffset? }> }>
-    // Objects: 1=Catalog, 2=Pages, 3=Helvetica, 4=Helvetica-Bold, then per page (PageObj, ContentObj)
+    // Supports either plain text lines ({ text, bold, size, step }) or absolute-column
+    // table lines ({ cells: [{ text, x, maxChars?, maxWidth?, bold?, size? }], ruleBelow?, step? }).
     const pages = pageDefs.length > 0 ? pageDefs : [{ title: 'ExamScan Report', subtitle: '', lines: [{ text: 'No records.' }] }];
     const objs = [];
     const pageObjIds = [];
 
-    // Placeholder 1..4
     objs.push('');
     objs.push('');
     objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
@@ -909,23 +953,38 @@
 
       const streamCmds = [];
       let y = 800;
-      streamCmds.push(`BT /F2 14 Tf 36 ${y} Td (${pdfEscapeText(pg.title || 'ExamScan Report')}) Tj ET`);
-      y -= 18;
+      streamCmds.push(`BT /F2 13.5 Tf 1 0 0 1 36 ${y} Tm (${pdfEscapeText(pg.title || 'ExamScan Report')}) Tj ET`);
+      y -= 17;
       if (pg.subtitle) {
-        streamCmds.push(`BT /F1 9.5 Tf 36 ${y} Td (${pdfEscapeText(pg.subtitle)}) Tj ET`);
-        y -= 16;
+        streamCmds.push(`BT /F1 9 Tf 1 0 0 1 36 ${y} Tm (${pdfEscapeText(pg.subtitle)}) Tj ET`);
+        y -= 14;
       }
       streamCmds.push(`0.8 w 36 ${y + 4} m 559 ${y + 4} l S`);
       y -= 14;
 
       (pg.lines || []).forEach(ln => {
-        const fontRef = ln.bold ? '/F2' : '/F1';
-        const fontSize = ln.size || 9;
-        streamCmds.push(`BT ${fontRef} ${fontSize} Tf 36 ${y} Td (${pdfEscapeText(ln.text)}) Tj ET`);
+        if (Array.isArray(ln.cells)) {
+          ln.cells.forEach(cell => {
+            const isBold = Boolean(cell.bold ?? ln.bold);
+            const fontRef = isBold ? '/F2' : '/F1';
+            const fontSize = cell.size || ln.size || 8.5;
+            const txt = (cell.maxChars || cell.maxWidth)
+              ? truncatePdfCell(cell.text, cell.maxChars || 0, cell.maxWidth || 0, fontSize, isBold)
+              : toPdfAscii(cell.text ?? '-');
+            streamCmds.push(`BT ${fontRef} ${fontSize} Tf 1 0 0 1 ${cell.x} ${y} Tm (${pdfEscapeText(txt)}) Tj ET`);
+          });
+          if (ln.ruleBelow) {
+            streamCmds.push(`0.4 w 36 ${y - 4} m 559 ${y - 4} l S`);
+          }
+        } else if (ln.text !== undefined) {
+          const fontRef = ln.bold ? '/F2' : '/F1';
+          const fontSize = ln.size || 9;
+          streamCmds.push(`BT ${fontRef} ${fontSize} Tf 1 0 0 1 ${ln.x || 36} ${y} Tm (${pdfEscapeText(ln.text)}) Tj ET`);
+        }
         y -= (ln.step || 14);
       });
 
-      streamCmds.push(`BT /F1 8 Tf 36 26 Td (Generated offline by ExamScan Desktop | Page ${pgIdx + 1} of ${pages.length}) Tj ET`);
+      streamCmds.push(`BT /F1 8 Tf 1 0 0 1 36 26 Tm (Generated offline by ExamScan Desktop | Page ${pgIdx + 1} of ${pages.length}) Tj ET`);
       const streamStr = streamCmds.join('\n');
 
       objs.push(
@@ -939,39 +998,62 @@
     return assemblePdfObjects(objs);
   }
 
-  function padCol(val, width) {
-    const s = toPdfAscii(val === null || val === undefined ? '-' : String(val));
-    if (s.length >= width) return s.slice(0, width - 1) + ' ';
-    return s + ' '.repeat(width - s.length);
-  }
-
   function buildMarksReportPdf(sheets, declaredSubjectCode, rosterDetails, examName) {
     const subjLabel = declaredSubjectCode || 'ALL';
     const examLabel = examName || 'Exam Batch';
     const detailsMap = rosterDetails || {};
-    const headerLine = `${padCol('#', 4)}${padCol('Enrolment No', 17)}${padCol('Student Name', 21)}${padCol('Q1', 5)}${padCol('Q2', 5)}${padCol('Q3', 5)}${padCol('Q4', 5)}${padCol('Q5', 5)}${padCol('Total', 7)}${padCol('Status', 10)}`;
+    const headerRow = {
+      bold: true,
+      size: 8.5,
+      step: 16,
+      ruleBelow: true,
+      cells: [
+        { text: '#', x: 36 },
+        { text: 'Enrolment No', x: 58 },
+        { text: 'Student Name', x: 144 },
+        { text: 'Q1', x: 292 },
+        { text: 'Q2', x: 328 },
+        { text: 'Q3', x: 364 },
+        { text: 'Q4', x: 400 },
+        { text: 'Q5', x: 436 },
+        { text: 'Total', x: 472 },
+        { text: 'Status', x: 512 },
+      ],
+    };
 
     const allRows = (sheets || []).map((s, idx) => {
       const roll = String(s.final_enrolment || '-').trim().toUpperCase();
       const rInfo = (roll && detailsMap[roll]) ? detailsMap[roll] : {};
-      const name = (s.student_name || rInfo.name || '-').trim();
+      const name = (s.student_name || rInfo.name || '-').trim() || '-';
       const qStrs = [1, 2, 3, 4, 5].map(n => (s[`q${n}`] !== undefined && s[`q${n}`] !== null && s[`q${n}`] !== '') ? String(s[`q${n}`]) : '-');
       const tot = (s.final_total_marks !== undefined && s.final_total_marks !== null && s.final_total_marks !== '') ? String(s.final_total_marks) : '-';
       const stLabel = s.rescan_recommended ? 'RESCAN' : ((s.needs_review && !s.is_confirmed) ? 'CHECK' : 'VERIFIED');
-      return `${padCol(idx + 1, 4)}${padCol(roll, 17)}${padCol(name, 21)}${padCol(qStrs[0], 5)}${padCol(qStrs[1], 5)}${padCol(qStrs[2], 5)}${padCol(qStrs[3], 5)}${padCol(qStrs[4], 5)}${padCol(tot, 7)}${padCol(stLabel, 10)}`;
+      return {
+        size: 8.4,
+        step: 14.5,
+        cells: [
+          { text: idx + 1, x: 36 },
+          { text: roll, x: 58, maxChars: 16, maxWidth: 76 },
+          { text: name, x: 144, maxChars: 34, maxWidth: 136 },
+          { text: qStrs[0], x: 292, maxChars: 5 },
+          { text: qStrs[1], x: 328, maxChars: 5 },
+          { text: qStrs[2], x: 364, maxChars: 5 },
+          { text: qStrs[3], x: 400, maxChars: 5 },
+          { text: qStrs[4], x: 436, maxChars: 5 },
+          { text: tot, x: 472, maxChars: 6 },
+          { text: stLabel, x: 512, maxChars: 9 },
+        ],
+      };
     });
 
-    const pageSize = 42;
+    const pageSize = 44;
     const pages = [];
     for (let i = 0; i < Math.max(1, allRows.length); i += pageSize) {
       const chunk = allRows.slice(i, i + pageSize);
       pages.push({
         title: `${examLabel} - Marks Register Report`,
         subtitle: `Subject: ${subjLabel} | Total Sheets: ${(sheets || []).length}`,
-        lines: [
-          { text: headerLine, bold: true, size: 8.2, step: 15 },
-          ...chunk.map(line => ({ text: line, size: 8.2, step: 15 })),
-        ],
+        lines: [headerRow, ...chunk],
       });
     }
     return buildTextLinesPdf(pages);
@@ -986,41 +1068,179 @@
       ? (activeMean.reduce((a, b) => a + b.meanAt, 0) / activeMean.length).toFixed(2)
       : '--';
 
-    const coHdr = `${padCol('CO', 6)}${padCol('Question', 12)}${padCol('Max T', 8)}${padCol('Att', 6)}${padCol('Avg', 9)}${padCol('Avg %', 9)}${padCol('Mean AT', 10)}${padCol('L3', 5)}${padCol('L2', 5)}${padCol('L1', 5)}`;
-    const coLines = coData.coStats.map(cs => (
-      `${padCol(cs.co, 6)}${padCol(cs.question, 12)}${padCol(cs.maxMarks, 8)}${padCol(cs.attempted, 6)}${padCol(cs.avgMarks !== null ? cs.avgMarks.toFixed(2) : '-', 9)}${padCol(cs.avgPct !== null ? cs.avgPct.toFixed(1) + '%' : '-', 9)}${padCol(cs.meanAt !== null ? cs.meanAt.toFixed(2) : '-', 10)}${padCol(cs.l3, 5)}${padCol(cs.l2, 5)}${padCol(cs.l1, 5)}`
-    ));
+    const coHdrRow = {
+      bold: true,
+      size: 8.5,
+      step: 15,
+      ruleBelow: true,
+      cells: [
+        { text: 'CO', x: 36 },
+        { text: 'Question', x: 72 },
+        { text: 'Max T', x: 146 },
+        { text: 'Att', x: 194 },
+        { text: 'Avg', x: 234 },
+        { text: 'Avg %', x: 282 },
+        { text: 'Mean AT', x: 334 },
+        { text: 'L3', x: 396 },
+        { text: 'L2', x: 438 },
+        { text: 'L1', x: 480 },
+      ],
+    };
+    const coRows = coData.coStats.map(cs => ({
+      size: 8.5,
+      step: 14,
+      cells: [
+        { text: cs.co, x: 36, bold: true },
+        { text: cs.question, x: 72, maxChars: 13 },
+        { text: cs.maxMarks, x: 146 },
+        { text: cs.attempted, x: 194 },
+        { text: cs.avgMarks !== null ? cs.avgMarks.toFixed(2) : '-', x: 234 },
+        { text: cs.avgPct !== null ? cs.avgPct.toFixed(1) + '%' : '-', x: 282 },
+        { text: cs.meanAt !== null ? cs.meanAt.toFixed(2) : '-', x: 334, bold: true },
+        { text: cs.l3, x: 396 },
+        { text: cs.l2, x: 438 },
+        { text: cs.l1, x: 480 },
+      ],
+    }));
 
-    const stHdr = `${padCol('Enrolment No', 17)}${padCol('Student Name', 24)}${padCol('Total', 7)}${padCol('CO1', 6)}${padCol('CO2', 6)}${padCol('CO3', 6)}${padCol('CO4', 6)}${padCol('CO5', 6)}`;
-    const stLines = coData.studentRows.map(st => (
-      `${padCol(st.roll || '-', 17)}${padCol(st.name || '-', 24)}${padCol(st.totalMarks ?? '-', 7)}${padCol(st.coCells[0].at ?? '-', 6)}${padCol(st.coCells[1].at ?? '-', 6)}${padCol(st.coCells[2].at ?? '-', 6)}${padCol(st.coCells[3].at ?? '-', 6)}${padCol(st.coCells[4].at ?? '-', 6)}`
-    ));
+    const stHdrRow = {
+      bold: true,
+      size: 8.4,
+      step: 15,
+      ruleBelow: true,
+      cells: [
+        { text: 'Enrolment No', x: 36 },
+        { text: 'Student Name', x: 128 },
+        { text: 'Total', x: 296 },
+        { text: 'CO1', x: 342 },
+        { text: 'CO2', x: 386 },
+        { text: 'CO3', x: 430 },
+        { text: 'CO4', x: 474 },
+        { text: 'CO5', x: 518 },
+      ],
+    };
+    const stRows = coData.studentRows.map(st => ({
+      size: 8.2,
+      step: 14,
+      cells: [
+        { text: st.roll || '-', x: 36, maxChars: 16, maxWidth: 82 },
+        { text: st.name || '-', x: 128, maxChars: 38, maxWidth: 156 },
+        { text: st.totalMarks ?? '-', x: 296 },
+        { text: st.coCells[0].at ?? '-', x: 342 },
+        { text: st.coCells[1].at ?? '-', x: 386 },
+        { text: st.coCells[2].at ?? '-', x: 430 },
+        { text: st.coCells[3].at ?? '-', x: 474 },
+        { text: st.coCells[4].at ?? '-', x: 518 },
+      ],
+    }));
 
     const pages = [{
       title: `${examLabel} - Course Outcome (CO) Attainment Report`,
       subtitle: `Subject: ${subjLabel} | Overall Class AT: ${overallMean}/3.0 | L3 > ${coData.l3Pct}% | L2 >= ${coData.l2Pct}%`,
       lines: [
-        { text: 'Class CO Attainment Summary', bold: true, size: 10.5, step: 16 },
-        { text: coHdr, bold: true, size: 8.5, step: 14 },
-        ...coLines.map(t => ({ text: t, size: 8.5, step: 14 })),
-        { text: ' ', size: 8, step: 10 },
-        { text: 'Student CO Attainment Breakdown', bold: true, size: 10.5, step: 16 },
-        { text: stHdr, bold: true, size: 8.2, step: 14 },
-        ...stLines.slice(0, 30).map(t => ({ text: t, size: 8.2, step: 14 })),
+        { text: 'Class CO Attainment Summary', bold: true, size: 10.2, step: 16 },
+        coHdrRow,
+        ...coRows,
+        { text: '', size: 8, step: 10 },
+        { text: 'Student CO Attainment Breakdown', bold: true, size: 10.2, step: 16 },
+        stHdrRow,
+        ...stRows.slice(0, 32),
       ],
     }];
 
-    for (let i = 30; i < stLines.length; i += 42) {
+    for (let i = 32; i < stRows.length; i += 44) {
       pages.push({
         title: `${examLabel} - Student CO Breakdown (cont.)`,
         subtitle: `Subject: ${subjLabel}`,
-        lines: [
-          { text: stHdr, bold: true, size: 8.2, step: 14 },
-          ...stLines.slice(i, i + 42).map(t => ({ text: t, size: 8.2, step: 14 })),
-        ],
+        lines: [stHdrRow, ...stRows.slice(i, i + 44)],
       });
     }
     return buildTextLinesPdf(pages);
+  }
+
+  function evaluateInspectorSheetHealth({
+    roll,
+    studentName,
+    qRawValues,
+    totalRaw,
+    otherRolls = [],
+    rosterList = [],
+    declaredSubjectCode = '',
+    sheetSubjectCode = '',
+    rescanRecommended = false,
+    isConfirmed = false,
+    maxPerQ = 14,
+  }) {
+    const reasons = [];
+    const liveRoll = String(roll || '').trim().toUpperCase();
+    const hasRoster = Array.isArray(rosterList) && rosterList.length > 0;
+    const qChecks = [0, 1, 2, 3, 4].map(i => sanitizeAndValidateQMark((qRawValues || [])[i], maxPerQ));
+    const hasInvalidQ = qChecks.some(c => !c.valid);
+    const hasEmptyQ = qChecks.some(c => c.num === null);
+
+    if (!liveRoll || liveRoll === 'UNKNOWN' || liveRoll === 'NONE') {
+      reasons.push('Missing roll number');
+    } else if (!/^[A-Z0-9]{6,}$/.test(liveRoll)) {
+      reasons.push('Invalid roll format (need 6+ alphanumeric chars)');
+    }
+
+    if (liveRoll && otherRolls.some(r => String(r || '').trim().toUpperCase() === liveRoll)) {
+      reasons.push('Duplicate roll number in batch');
+    }
+    if (hasRoster && liveRoll && !rosterList.includes(liveRoll)) {
+      reasons.push('Roll number not in roster');
+    }
+    if (hasRoster && !String(studentName || '').trim()) {
+      reasons.push('Missing student name');
+    }
+    if (hasInvalidQ) {
+      reasons.push(`Q1–Q5 marks must be 0–${maxPerQ}`);
+    } else if (hasEmptyQ) {
+      reasons.push('All 5 question marks (Q1–Q5) required');
+    } else if (qChecks.some(c => Math.abs((c.num * 2) - Math.round(c.num * 2)) > 0.001)) {
+      reasons.push('Q1–Q5 marks must be whole or .5 half-marks');
+    }
+
+    const totTrim = totalRaw === null || totalRaw === undefined ? '' : String(totalRaw).trim();
+    const tot = totTrim === '' ? NaN : Number(totTrim);
+    const totValid = totTrim !== '' && Number.isFinite(tot) && tot >= 0 && tot <= 70 && Math.abs((tot * 2) - Math.round(tot * 2)) <= 0.001;
+    if (totTrim === '' || !Number.isFinite(tot)) {
+      reasons.push('Missing Total Marks');
+    } else if (tot < 0 || tot > 70) {
+      reasons.push('Total Marks must be 0–70');
+    } else if (Math.abs((tot * 2) - Math.round(tot * 2)) > 0.001) {
+      reasons.push('Total Marks must be whole or .5 half-marks');
+    }
+
+    const qSum = qChecks.reduce((acc, c) => acc + (c.valid && c.num !== null ? c.num : 0), 0);
+    if (!hasInvalidQ && !hasEmptyQ) {
+      if (qSum > 70.001) {
+        reasons.push(`Sum Q1–Q5 (${qSum}) exceeds 70`);
+      } else if (totValid) {
+        const roundedSum = Math.floor(qSum + 0.5);
+        if (Math.abs(qSum - tot) >= 0.01 && Math.abs(roundedSum - tot) >= 0.01) {
+          reasons.push(`Q1–Q5 sum (${qSum}) mismatches Total (${tot})`);
+        }
+      }
+    }
+
+    const declSubj = String(declaredSubjectCode || '').trim().toUpperCase();
+    const readSubj = String(sheetSubjectCode || '').trim().toUpperCase();
+    if (declSubj && readSubj && declSubj !== readSubj && !isConfirmed) {
+      reasons.push(`Subject code mismatch (${readSubj} vs ${declSubj})`);
+    }
+    if (rescanRecommended) {
+      reasons.push('Sheet flagged for rescan');
+    }
+
+    return {
+      isOk: reasons.length === 0,
+      reasons,
+      qChecks,
+      qSum,
+      totValid,
+      tot: totValid ? tot : null,
+    };
   }
 
   function parseJpegDimensions(jpegBytes) {
@@ -1108,6 +1328,7 @@
       buildCOWorkbookXlsx,
       normalizeCoConfig,
       sanitizeAndValidateQMark,
+      evaluateInspectorSheetHealth,
       ReasonMapper,
       summarizeSheetReasons,
     };
@@ -1256,6 +1477,7 @@
     zoomLevelLabel: document.getElementById('zoomLevelLabel'),
     inspectorReasonsList: document.getElementById('inspectorReasonsList'),
     editEnrolment: document.getElementById('editEnrolment'),
+    editStudentName: document.getElementById('editStudentName'),
     rawEnrolmentText: document.getElementById('rawEnrolmentText'),
     confEnrolment: document.getElementById('confEnrolment'),
     editTotalMarks: document.getElementById('editTotalMarks'),
@@ -1278,13 +1500,32 @@
     sugQ5: document.getElementById('sugQ5'),
     qMarksSuggestions: document.getElementById('qMarksSuggestions'),
     inspectorSumStatusBadge: document.getElementById('inspectorSumStatusBadge'),
-    inspectorFormatBadge: document.getElementById('inspectorFormatBadge'),
-    btnSaveNextFlagged: document.getElementById('btnSaveNextFlagged'),
+    nobtnStatus: document.getElementById('nobtnStatus'),
+    inspectorStatusHint: document.getElementById('inspectorStatusHint'),
     btnSaveInspector: document.getElementById('btnSaveInspector'),
     btnDeleteSheetInspector: document.getElementById('btnDeleteSheetInspector'),
     btnPrevSheet: document.getElementById('btnPrevSheet'),
     btnNextSheet: document.getElementById('btnNextSheet'),
     sheetNavIndex: document.getElementById('sheetNavIndex'),
+
+    // Navbar Home & Exit App + Student List Editor Modal
+    btnHomeNav: document.getElementById('btnHomeNav'),
+    btnExitAppNav: document.getElementById('btnExitAppNav'),
+    appExitedOverlay: document.getElementById('appExitedOverlay'),
+    studentListModal: document.getElementById('studentListModal'),
+    btnCloseStudentList: document.getElementById('btnCloseStudentList'),
+    btnCancelStudentList: document.getElementById('btnCancelStudentList'),
+    btnSaveStudentList: document.getElementById('btnSaveStudentList'),
+    btnAddStudentRow: document.getElementById('btnAddStudentRow'),
+    btnImportRosterModal: document.getElementById('btnImportRosterModal'),
+    inputRosterModalFile: document.getElementById('inputRosterModalFile'),
+    btnDownloadRosterCsv: document.getElementById('btnDownloadRosterCsv'),
+    studentModalFilterChips: document.getElementById('studentModalFilterChips'),
+    sCountAll: document.getElementById('sCountAll'),
+    sCountMissingName: document.getElementById('sCountMissingName'),
+    sCountMissingSheet: document.getElementById('sCountMissingSheet'),
+    inputStudentModalSearch: document.getElementById('inputStudentModalSearch'),
+    studentListTableBody: document.getElementById('studentListTableBody'),
 
     // Auto-update banner & release notes modal
     updateBanner: document.getElementById('updateBanner'),
@@ -1330,13 +1571,16 @@
 
     if (viewName === 'NEW_BATCH') {
       el.viewNewBatch.classList.add('active');
+      if (el.btnHomeNav) el.btnHomeNav.style.display = 'none';
       el.btnNewBatchNav.style.display = 'none';
       loadRecentBatches();
     } else if (viewName === 'PROCESSING') {
       el.viewProcessing.classList.add('active');
+      if (el.btnHomeNav) el.btnHomeNav.style.display = 'inline-flex';
       el.btnNewBatchNav.style.display = 'none';
     } else if (viewName === 'REVIEW') {
       el.viewReview.classList.add('active');
+      if (el.btnHomeNav) el.btnHomeNav.style.display = 'inline-flex';
       el.btnNewBatchNav.style.display = 'inline-flex';
       renderReviewDashboard();
     }
@@ -1375,6 +1619,8 @@
         q4: s.q4,
         q5: s.q5,
         final_enrolment: s.final_enrolment,
+        student_name: s.student_name || '',
+        student_email: s.student_email || '',
         final_total_marks: s.final_total_marks,
         needs_review: Boolean(s.needs_review),
         rescan_recommended: Boolean(s.rescan_recommended),
@@ -2545,19 +2791,315 @@
     renderReviewTable();
   }
 
-  if (el.btnStudentListInfo) {
-    el.btnStudentListInfo.addEventListener('click', () => {
-      if (state.rosterList.length === 0) {
-        showToast('No class roster loaded. Return to New Batch screen to attach a CSV roster.');
+  function syncStudentNameToState(rollRaw, nameRaw, emailRaw = null) {
+    const roll = String(rollRaw || '').trim().toUpperCase();
+    const name = String(nameRaw || '').trim();
+    const email = emailRaw !== null && emailRaw !== undefined ? String(emailRaw).trim() : null;
+    if (!roll) return;
+
+    if (!state.rosterDetails[roll]) {
+      state.rosterDetails[roll] = { roll, name, email: email || '' };
+    } else {
+      state.rosterDetails[roll].name = name;
+      if (email !== null) state.rosterDetails[roll].email = email;
+    }
+    if (state.rosterList.length > 0 && !state.rosterList.includes(roll)) {
+      state.rosterList.push(roll);
+    }
+    state.processedSheets.forEach(s => {
+      const sr = String(s.final_enrolment || '').trim().toUpperCase();
+      if (sr === roll) {
+        s.student_name = name;
+        if (email !== null) s.student_email = email;
+      }
+    });
+  }
+
+  let studentModalDraftRows = [];
+  let studentModalFilter = 'ALL';
+  let studentModalSearch = '';
+
+  function buildStudentDraftRowsFromState() {
+    const scannedRolls = new Set();
+    state.processedSheets.forEach(s => {
+      const r = String(s.final_enrolment || '').trim().toUpperCase();
+      if (r && r !== 'UNKNOWN' && r !== 'NONE') scannedRolls.add(r);
+    });
+
+    const seen = new Set();
+    const rows = [];
+    const addRow = (roll, sourceHint) => {
+      const r = String(roll || '').trim().toUpperCase();
+      if (!r || seen.has(r)) return;
+      seen.add(r);
+      const det = state.rosterDetails[r] || {};
+      const sheetMatch = state.processedSheets.find(s => String(s.final_enrolment || '').trim().toUpperCase() === r);
+      const name = (sheetMatch && sheetMatch.student_name) ? sheetMatch.student_name : (det.name || '');
+      const email = (sheetMatch && sheetMatch.student_email) ? sheetMatch.student_email : (det.email || '');
+      const inRoster = state.rosterList.includes(r);
+      const hasSheet = scannedRolls.has(r);
+      rows.push({
+        roll: r,
+        name: String(name || '').trim(),
+        email: String(email || '').trim(),
+        inRoster,
+        hasSheet,
+        statusLabel: hasSheet && inRoster ? 'Matched' : (!hasSheet ? 'Missing Sheet' : (state.rosterList.length > 0 ? 'Unrostered' : (sourceHint || 'Scanned'))),
+      });
+    };
+
+    state.rosterList.forEach(r => addRow(r, 'Roster'));
+    Object.keys(state.rosterDetails || {}).forEach(r => addRow(r, 'Roster'));
+    state.processedSheets.forEach(s => addRow(s.final_enrolment, 'Scanned'));
+    return rows;
+  }
+
+  function renderStudentModalTable() {
+    if (!el.studentListTableBody) return;
+    const missingNameCnt = studentModalDraftRows.filter(r => !String(r.name || '').trim()).length;
+    const missingSheetCnt = studentModalDraftRows.filter(r => !r.hasSheet).length;
+
+    if (el.sCountAll) el.sCountAll.textContent = String(studentModalDraftRows.length);
+    if (el.sCountMissingName) el.sCountMissingName.textContent = String(missingNameCnt);
+    if (el.sCountMissingSheet) el.sCountMissingSheet.textContent = String(missingSheetCnt);
+
+    const q = (studentModalSearch || '').trim().toLowerCase();
+    const visible = studentModalDraftRows
+      .map((row, idx) => ({ row, idx }))
+      .filter(({ row }) => {
+        if (studentModalFilter === 'MISSING_NAME' && String(row.name || '').trim() !== '') return false;
+        if (studentModalFilter === 'MISSING_SHEET' && row.hasSheet) return false;
+        if (q) {
+          const hay = `${row.roll} ${row.name} ${row.email}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+    if (visible.length === 0) {
+      el.studentListTableBody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:1.75rem;" class="text-muted">No matching students. Use "+ Add Student Row" or "Import / Merge CSV".</td></tr>';
+      return;
+    }
+
+    el.studentListTableBody.innerHTML = visible.map(({ row, idx }, displayIdx) => {
+      const badgeCls = row.statusLabel === 'Missing Sheet'
+        ? 'badge-warning'
+        : (row.statusLabel === 'Unrostered' ? 'badge-danger' : 'badge-success');
+      return `
+        <tr data-draft-idx="${idx}">
+          <td class="font-mono text-muted">${displayIdx + 1}</td>
+          <td><input type="text" class="form-input form-input-slate mono uppercase s-draft-roll" data-idx="${idx}" value="${escapeHtml(row.roll)}" placeholder="0801CA..." /></td>
+          <td><input type="text" class="form-input form-input-slate s-draft-name" data-idx="${idx}" value="${escapeHtml(row.name)}" placeholder="Enter full name" /></td>
+          <td><input type="email" class="form-input form-input-slate s-draft-email" data-idx="${idx}" value="${escapeHtml(row.email)}" placeholder="student@example.edu" /></td>
+          <td><span class="badge ${badgeCls}">${escapeHtml(row.statusLabel)}</span></td>
+          <td style="text-align:right;"><button type="button" class="btn btn-danger-outline btn-sm s-draft-del" data-idx="${idx}" title="Remove from roster">&times;</button></td>
+        </tr>
+      `;
+    }).join('');
+
+    el.studentListTableBody.querySelectorAll('.s-draft-roll').forEach(inp => {
+      inp.addEventListener('input', (e) => {
+        const i = parseInt(e.target.dataset.idx, 10);
+        if (studentModalDraftRows[i]) studentModalDraftRows[i].roll = e.target.value.trim().toUpperCase();
+      });
+    });
+    el.studentListTableBody.querySelectorAll('.s-draft-name').forEach(inp => {
+      inp.addEventListener('input', (e) => {
+        const i = parseInt(e.target.dataset.idx, 10);
+        if (studentModalDraftRows[i]) studentModalDraftRows[i].name = e.target.value;
+      });
+    });
+    el.studentListTableBody.querySelectorAll('.s-draft-email').forEach(inp => {
+      inp.addEventListener('input', (e) => {
+        const i = parseInt(e.target.dataset.idx, 10);
+        if (studentModalDraftRows[i]) studentModalDraftRows[i].email = e.target.value.trim();
+      });
+    });
+    el.studentListTableBody.querySelectorAll('.s-draft-del').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const i = parseInt(btn.dataset.idx, 10);
+        if (i >= 0 && i < studentModalDraftRows.length) {
+          studentModalDraftRows.splice(i, 1);
+          renderStudentModalTable();
+        }
+      });
+    });
+  }
+
+  function openStudentListModal() {
+    if (!el.studentListModal) return;
+    studentModalDraftRows = buildStudentDraftRowsFromState();
+    studentModalFilter = 'ALL';
+    studentModalSearch = '';
+    if (el.inputStudentModalSearch) el.inputStudentModalSearch.value = '';
+    if (el.studentModalFilterChips) {
+      el.studentModalFilterChips.querySelectorAll('.chip-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.sfilter === 'ALL');
+      });
+    }
+    renderStudentModalTable();
+    el.studentListModal.style.display = 'flex';
+  }
+
+  function closeStudentListModal() {
+    if (el.studentListModal) el.studentListModal.style.display = 'none';
+  }
+
+  function parseRosterCsvText(text) {
+    const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const parsedRolls = [];
+    const details = {};
+    let rollIdx = 0;
+    let nameIdx = 1;
+    let emailIdx = 2;
+
+    lines.forEach((line, lineNum) => {
+      const cols = parseCsvRowSimple(line);
+      const lowCols = cols.map(c => c.toLowerCase());
+      const isHeader = lineNum === 0 && lowCols.some(c =>
+        c.includes('roll') || c.includes('enrol') || c === 'name' || c.includes('student name') || c.includes('email')
+      );
+      if (isHeader) {
+        const rI = lowCols.findIndex(c => c.includes('roll') || c.includes('enrol'));
+        const nI = lowCols.findIndex(c => c.includes('name'));
+        const eI = lowCols.findIndex(c => c.includes('mail'));
+        if (rI >= 0) rollIdx = rI;
+        if (nI >= 0) nameIdx = nI;
+        if (eI >= 0) emailIdx = eI;
         return;
       }
-      if (state.missingRosterRolls.length > 0 && el.missingRosterBox && el.missingRosterBody) {
-        el.missingRosterBox.style.display = 'block';
-        el.missingRosterBody.style.display = 'block';
-        el.missingRosterBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      } else {
-        showToast(`All ${state.rosterList.length} roster students matched in this batch!`);
+      const rollRaw = (cols[rollIdx] || '').replace(/['"]/g, '').trim();
+      if (!rollRaw || rollRaw.toLowerCase().includes('roll') || rollRaw.toLowerCase().includes('enrol')) return;
+      const roll = rollRaw.toUpperCase();
+      parsedRolls.push(roll);
+      details[roll] = {
+        roll,
+        name: (cols[nameIdx] || '').trim(),
+        email: (cols[emailIdx] || '').trim(),
+      };
+    });
+    return { rolls: [...new Set(parsedRolls)].slice(0, 500), details };
+  }
+
+  if (el.btnStudentListInfo) {
+    el.btnStudentListInfo.addEventListener('click', openStudentListModal);
+  }
+  if (el.btnCloseStudentList) el.btnCloseStudentList.addEventListener('click', closeStudentListModal);
+  if (el.btnCancelStudentList) el.btnCancelStudentList.addEventListener('click', closeStudentListModal);
+
+  if (el.studentModalFilterChips) {
+    el.studentModalFilterChips.querySelectorAll('.chip-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        studentModalFilter = btn.dataset.sfilter || 'ALL';
+        el.studentModalFilterChips.querySelectorAll('.chip-btn').forEach(b => b.classList.toggle('active', b === btn));
+        renderStudentModalTable();
+      });
+    });
+  }
+  if (el.inputStudentModalSearch) {
+    el.inputStudentModalSearch.addEventListener('input', (e) => {
+      studentModalSearch = e.target.value;
+      renderStudentModalTable();
+    });
+  }
+  if (el.btnAddStudentRow) {
+    el.btnAddStudentRow.addEventListener('click', () => {
+      studentModalDraftRows.push({
+        roll: '',
+        name: '',
+        email: '',
+        inRoster: true,
+        hasSheet: false,
+        statusLabel: 'New Entry',
+      });
+      studentModalFilter = 'ALL';
+      if (el.studentModalFilterChips) {
+        el.studentModalFilterChips.querySelectorAll('.chip-btn').forEach(b => b.classList.toggle('active', b.dataset.sfilter === 'ALL'));
       }
+      renderStudentModalTable();
+      const inputs = el.studentListTableBody ? el.studentListTableBody.querySelectorAll('.s-draft-roll') : [];
+      if (inputs.length > 0) inputs[inputs.length - 1].focus();
+    });
+  }
+  if (el.btnImportRosterModal && el.inputRosterModalFile) {
+    el.btnImportRosterModal.addEventListener('click', () => el.inputRosterModalFile.click());
+    el.inputRosterModalFile.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        const { rolls, details } = parseRosterCsvText(evt.target.result);
+        const byRoll = new Map(studentModalDraftRows.map(r => [r.roll, r]));
+        let merged = 0;
+        rolls.forEach(r => {
+          const det = details[r] || { roll: r, name: '', email: '' };
+          if (byRoll.has(r)) {
+            const existing = byRoll.get(r);
+            if (det.name) existing.name = det.name;
+            if (det.email) existing.email = det.email;
+            existing.inRoster = true;
+          } else {
+            const scanned = state.processedSheets.some(s => String(s.final_enrolment || '').trim().toUpperCase() === r);
+            studentModalDraftRows.push({
+              roll: r,
+              name: det.name || '',
+              email: det.email || '',
+              inRoster: true,
+              hasSheet: scanned,
+              statusLabel: scanned ? 'Matched' : 'Missing Sheet',
+            });
+          }
+          merged++;
+        });
+        renderStudentModalTable();
+        showToast(`Merged ${merged} students from ${file.name}.`);
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+  }
+  if (el.btnDownloadRosterCsv) {
+    el.btnDownloadRosterCsv.addEventListener('click', () => {
+      const lines = ['roll,name,email'];
+      studentModalDraftRows
+        .filter(r => String(r.roll || '').trim())
+        .forEach(r => {
+          lines.push([r.roll.trim().toUpperCase(), r.name.trim(), r.email.trim()].map(csvCell).join(','));
+        });
+      const subj = (state.subjectCodeDeclared || 'CLASS').replace(/[^a-zA-Z0-9_-]/g, '_');
+      triggerBlobDownload(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' }), `${subj}_Student_List.csv`);
+      showToast('Downloaded updated Student List CSV.');
+    });
+  }
+  if (el.btnSaveStudentList) {
+    el.btnSaveStudentList.addEventListener('click', async () => {
+      const cleanList = [];
+      const cleanDetails = {};
+      studentModalDraftRows.forEach(r => {
+        const roll = String(r.roll || '').trim().toUpperCase();
+        if (!roll) return;
+        const name = String(r.name || '').trim();
+        const email = String(r.email || '').trim();
+        if (!cleanList.includes(roll)) cleanList.push(roll);
+        cleanDetails[roll] = { roll, name, email };
+      });
+      state.rosterList = cleanList;
+      state.rosterDetails = cleanDetails;
+      state.processedSheets.forEach(s => {
+        const sr = String(s.final_enrolment || '').trim().toUpperCase();
+        if (sr && cleanDetails[sr]) {
+          s.student_name = cleanDetails[sr].name;
+          s.student_email = cleanDetails[sr].email;
+        } else {
+          s.student_name = '';
+          s.student_email = '';
+        }
+      });
+      closeStudentListModal();
+      evaluateBatchLevelQuality();
+      renderReviewDashboard();
+      await saveCurrentBatchToHistory();
+      showToast(`Saved ${cleanList.length} student records.`);
     });
   }
 
@@ -2984,8 +3526,8 @@
         ? `<span class="text-muted" style="font-size:0.65rem;font-weight:500;">${Math.round(sheet.enrolment.confidence * 100)}% conf</span>`
         : '';
       const studentSubHtml = studentName
-        ? `<div class="roster-student-sub" title="${escapeHtml(studentName)}">${escapeHtml(studentName)}</div>`
-        : confBadge;
+        ? `<div class="roster-student-sub is-clickable-name" data-name-id="${sheet.id}" title="Click to edit name (${escapeHtml(studentName)})">${escapeHtml(studentName)}</div>`
+        : `<div class="inline-name-empty-row">${confBadge} <button type="button" class="inline-add-name-btn" data-addname-id="${sheet.id}" title="Add student name">+ Add name</button></div>`;
 
       const sumBadge = computeSheetSumBadge(sheet);
       const sumBadgeHtml = sumBadge
@@ -3119,6 +3661,54 @@
       });
     });
 
+    // Attach inline Student Name add/edit listeners
+    document.querySelectorAll('.inline-add-name-btn, .roster-student-sub.is-clickable-name').forEach(triggerEl => {
+      triggerEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = parseInt(triggerEl.dataset.addnameId || triggerEl.dataset.nameId, 10);
+        const sheet = state.processedSheets.find(item => item.id === id);
+        if (!sheet) return;
+        const rollKey = String(sheet.final_enrolment || '').trim().toUpperCase();
+        const curName = (sheet.student_name || (state.rosterDetails[rollKey] && state.rosterDetails[rollKey].name) || '').trim();
+        const hostCell = triggerEl.closest('.roll-cell');
+        if (!hostCell || hostCell.querySelector('.inline-student-name-input')) return;
+
+        const editWrap = document.createElement('div');
+        editWrap.className = 'inline-name-edit-wrap';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'inline-student-name-input';
+        inp.value = curName;
+        inp.placeholder = 'Student name...';
+        editWrap.appendChild(inp);
+        triggerEl.replaceWith(editWrap);
+        inp.focus();
+        inp.select();
+
+        let done = false;
+        const finishEdit = (commit) => {
+          if (done) return;
+          done = true;
+          if (commit) {
+            const nextName = inp.value.trim();
+            sheet.student_name = nextName;
+            if (rollKey) syncStudentNameToState(rollKey, nextName);
+            evaluateBatchLevelQuality();
+            renderReviewDashboard();
+            saveCurrentBatchToHistory();
+            if (nextName) showToast(`Updated name for ${rollKey || 'Sheet #' + sheet.id}.`);
+          } else {
+            renderReviewTable();
+          }
+        };
+        inp.addEventListener('keydown', (ke) => {
+          if (ke.key === 'Enter') { ke.preventDefault(); finishEdit(true); }
+          else if (ke.key === 'Escape') { ke.preventDefault(); finishEdit(false); }
+        });
+        inp.addEventListener('blur', () => finishEdit(true));
+      });
+    });
+
     // Attach Row Delete click listeners
     document.querySelectorAll('.btn-row-delete').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -3203,13 +3793,13 @@
   }
 
   // Filter Chips and Metric Cards Click Handlers
-  document.querySelectorAll('.metric-card, .chip-btn').forEach(button => {
+  document.querySelectorAll('.metric-card, .chip-btn[data-filter]').forEach(button => {
     button.addEventListener('click', () => {
       const filter = button.dataset.filter;
       state.activeFilter = filter;
 
       document.querySelectorAll('.metric-card').forEach(b => b.classList.toggle('active', b.dataset.filter === filter));
-      document.querySelectorAll('.chip-btn').forEach(b => b.classList.toggle('active', b.dataset.filter === filter));
+      document.querySelectorAll('.chip-btn[data-filter]').forEach(b => b.classList.toggle('active', b.dataset.filter === filter));
 
       renderReviewTable();
     });
@@ -3506,6 +4096,10 @@
     renderInspectorOverlays(sheet);
 
     el.editEnrolment.value = sheet.final_enrolment;
+    const initRollKey = String(sheet.final_enrolment || '').trim().toUpperCase();
+    if (el.editStudentName) {
+      el.editStudentName.value = (sheet.student_name || (state.rosterDetails[initRollKey] && state.rosterDetails[initRollKey].name) || '').trim();
+    }
     el.editTotalMarks.value = sheet.final_total_marks;
 
     renderEnrolmentCharConfidence(
@@ -3517,7 +4111,6 @@
       ? `${Math.round(sheet.enrolment.confidence * 100)}%`
       : '--%';
     el.rawMarksText.textContent = sheet.total_marks ? (sheet.total_marks.raw_text || '--') : '--';
-    el.inspectorFormatBadge.textContent = sheet.format_id ? `Format ${sheet.format_id}` : 'Format Auto';
 
     const qList = Array.isArray(sheet.q_marks) ? sheet.q_marks : [];
     const getQObj = (num) => qList.find(qm => (qm.q === num || qm.q_number === num || qm.question === num)) || null;
@@ -3590,36 +4183,49 @@
         }
       }
 
-      // Live duplicate & roster validation
+      // Live duplicate, format & completeness checks for non-clickable nobtnStatus (OK vs Not OK)
       const liveRoll = (el.editEnrolment ? el.editEnrolment.value : '').trim().toUpperCase();
-      const hasDupRoll = Boolean(
-        liveRoll && liveRoll !== 'UNKNOWN' && liveRoll !== 'NONE' &&
-        state.processedSheets.some(other => other.id !== sheet.id && (other.final_enrolment || '').trim().toUpperCase() === liveRoll)
-      );
+      const liveName = el.editStudentName ? el.editStudentName.value.trim() : (sheet.student_name || '');
+      const otherRolls = state.processedSheets
+        .filter(other => other.id !== sheet.id)
+        .map(other => (other.final_enrolment || '').trim().toUpperCase())
+        .filter(Boolean);
+      const hasDupRoll = Boolean(liveRoll && liveRoll !== 'UNKNOWN' && liveRoll !== 'NONE' && otherRolls.includes(liveRoll));
       if (el.editEnrolment) el.editEnrolment.classList.toggle('roll-duplicate', hasDupRoll);
-      const notInRoster = Boolean(state.rosterList.length > 0 && liveRoll && !state.rosterList.includes(liveRoll));
 
-      // Live Health Button Status (Green OK / Red Fix It)
-      const blockingReasons = [];
-      if (!liveRoll || liveRoll === 'UNKNOWN' || liveRoll === 'NONE') blockingReasons.push('Missing roll number');
-      if (hasDupRoll) blockingReasons.push('Duplicate roll number in batch');
-      if (notInRoster) blockingReasons.push('Roll number not found in roster');
-      if (invalidQ) blockingReasons.push(invalidQ.reason || 'Q1–Q5 > 14');
-      if (sumIsMismatch) blockingReasons.push('Q1–Q5 sum mismatches Total');
-      if (!totValid) blockingReasons.push('Missing Total Marks');
-      if (sheet.rescan_recommended) blockingReasons.push('Rescan flagged');
+      const sheetSubj = sheet.subject_code ? (sheet.subject_code.matched_code || sheet.subject_code.value || '') : '';
+      const health = evaluateInspectorSheetHealth({
+        roll: liveRoll,
+        studentName: liveName,
+        qRawValues: [1, 2, 3, 4, 5].map(n => (el[`editQ${n}`] ? el[`editQ${n}`].value : '')),
+        totalRaw: totRaw,
+        otherRolls,
+        rosterList: state.rosterList,
+        declaredSubjectCode: state.subjectCodeDeclared,
+        sheetSubjectCode: sheetSubj,
+        rescanRecommended: Boolean(sheet.rescan_recommended),
+        isConfirmed: Boolean(sheet.is_confirmed),
+        maxPerQ: 14,
+      });
 
-      if (el.btnSaveNextFlagged) {
-        if (blockingReasons.length > 0) {
-          el.btnSaveNextFlagged.className = 'btn btn-status-action btn-status-danger';
-          el.btnSaveNextFlagged.textContent = 'Status: Fix It';
-          el.btnSaveNextFlagged.title = `Needs attention: ${blockingReasons.join(' | ')}`;
+      if (el.nobtnStatus) {
+        if (health.isOk) {
+          el.nobtnStatus.className = 'status-display-box status-display-ok';
+          el.nobtnStatus.textContent = 'OK';
+          el.nobtnStatus.title = 'All fields validated cleanly';
         } else {
-          el.btnSaveNextFlagged.className = 'btn btn-status-action btn-status-ok';
-          el.btnSaveNextFlagged.textContent = remainingFlagged > 0
-            ? `Status: OK (Next ${remainingFlagged})`
-            : 'Status: OK (Save)';
-          el.btnSaveNextFlagged.title = 'All checks pass — click or press Ctrl+Enter to confirm';
+          el.nobtnStatus.className = 'status-display-box status-display-danger';
+          el.nobtnStatus.textContent = 'Not OK';
+          el.nobtnStatus.title = health.reasons.join(' | ');
+        }
+      }
+      if (el.inspectorStatusHint) {
+        if (health.isOk) {
+          el.inspectorStatusHint.style.display = 'none';
+          el.inspectorStatusHint.textContent = '';
+        } else {
+          el.inspectorStatusHint.style.display = 'block';
+          el.inspectorStatusHint.textContent = health.reasons.join(' • ');
         }
       }
 
@@ -3736,7 +4342,7 @@
 
     updateInspectorLiveState(false);
 
-    [el.editEnrolment, el.editTotalMarks].forEach(inp => {
+    [el.editEnrolment, el.editStudentName, el.editTotalMarks].forEach(inp => {
       if (inp) inp.oninput = () => updateInspectorLiveState(false);
     });
     [1, 2, 3, 4, 5].forEach(qn => {
@@ -3797,6 +4403,11 @@
     }
 
     sheet.final_enrolment = el.editEnrolment.value.trim().toUpperCase();
+    const editedName = el.editStudentName ? el.editStudentName.value.trim() : (sheet.student_name || '');
+    sheet.student_name = editedName;
+    if (sheet.final_enrolment && editedName) {
+      syncStudentNameToState(sheet.final_enrolment, editedName);
+    }
     sheet.final_total_marks = el.editTotalMarks.value.trim();
     if (el.editQ1) sheet.q1 = el.editQ1.value.trim();
     if (el.editQ2) sheet.q2 = el.editQ2.value.trim();
@@ -3814,17 +4425,15 @@
     return true;
   }
 
-  if (el.btnSaveNextFlagged) {
-    el.btnSaveNextFlagged.addEventListener('click', () => {
-      const curIdx = state.currentInspectIndex;
-      if (!commitInspectorChanges()) return;
-      const nextFlagged = findNextFlaggedIndex(curIdx);
-      if (nextFlagged !== -1 && nextFlagged !== curIdx) {
-        openInspector(nextFlagged);
-      } else {
-        el.inspectorModal.style.display = 'none';
-      }
-    });
+  function saveAndAdvanceFlagged() {
+    const curIdx = state.currentInspectIndex;
+    if (!commitInspectorChanges()) return;
+    const nextFlagged = findNextFlaggedIndex(curIdx);
+    if (nextFlagged !== -1 && nextFlagged !== curIdx) {
+      openInspector(nextFlagged);
+    } else {
+      el.inspectorModal.style.display = 'none';
+    }
   }
 
   el.btnSaveInspector.addEventListener('click', () => {
@@ -3944,7 +4553,7 @@
   function performExportCsv() {
     if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
     const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const csvContent = '\uFEFF' + buildResultsCSV(state.processedSheets, state.subjectCodeDeclared);
+    const csvContent = '\uFEFF' + buildResultsCSV(state.processedSheets, state.subjectCodeDeclared, state.rosterDetails);
     const dateStr = new Date().toISOString().slice(0, 10);
     triggerBlobDownload(new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }), `${subject}_${dateStr}.csv`);
     showToast(`Exported ${state.processedSheets.length} records to Marks CSV.`);
@@ -4102,12 +4711,65 @@
     }
   });
 
+  // "Home" Nav button handler (keeps saved history intact)
+  if (el.btnHomeNav) {
+    el.btnHomeNav.addEventListener('click', async () => {
+      if (state.isProcessing) {
+        if (!confirm('OCR processing is currently active. Stop and return to Home screen?')) return;
+        state.cancelRequested = true;
+      } else if (state.processedSheets && state.processedSheets.length > 0) {
+        await saveCurrentBatchToHistory();
+      }
+      switchView('NEW_BATCH');
+    });
+  }
+
+  // "Exit App" button handler (saves history, calls POST /v2/system/exit)
+  if (el.btnExitAppNav) {
+    el.btnExitAppNav.addEventListener('click', async () => {
+      if (!confirm('Save current batch and close ExamScan Desktop completely?')) return;
+      if (state.processedSheets && state.processedSheets.length > 0) {
+        await saveCurrentBatchToHistory();
+      }
+
+      const sendExitRequest = async (forceFlag) => fetch(`${state.apiBaseUrl}/v2/system/exit`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': state.apiKey,
+        },
+        body: JSON.stringify({ force: Boolean(forceFlag) }),
+      });
+
+      try {
+        let resp = await sendExitRequest(false);
+        if (resp.status === 409) {
+          const data = await resp.json().catch(() => ({}));
+          if (!confirm((data.detail || 'Active OCR jobs are running.') + ' Force quit anyway?')) return;
+          resp = await sendExitRequest(true);
+        }
+        if (resp.ok) {
+          if (el.serverStatusBtn) el.serverStatusBtn.className = 'status-pill status-offline';
+          if (el.serverStatusText) el.serverStatusText.textContent = 'Server Closed';
+          if (el.appExitedOverlay) el.appExitedOverlay.style.display = 'flex';
+          try { window.close(); } catch (e) {}
+        } else {
+          showToast('Could not stop ExamScan Desktop cleanly.');
+        }
+      } catch (e) {
+        if (el.appExitedOverlay) el.appExitedOverlay.style.display = 'flex';
+      }
+    });
+  }
+
   // Inspector Keyboard Shortcuts (Ctrl+Enter, Esc, Alt+Arrows, +/-/0 Zoom)
   window.addEventListener('keydown', (e) => {
     const inspectorOpen = el.inspectorModal && el.inspectorModal.style.display !== 'none';
     if (!inspectorOpen) {
       if (e.key === 'Escape') {
-        if (el.coSettingsModal && el.coSettingsModal.style.display !== 'none') {
+        if (el.studentListModal && el.studentListModal.style.display !== 'none') {
+          closeStudentListModal();
+        } else if (el.coSettingsModal && el.coSettingsModal.style.display !== 'none') {
           closeCoSettingsModal();
         } else if (el.exportConfirmModal && el.exportConfirmModal.style.display !== 'none') {
           el.exportConfirmModal.style.display = 'none';
@@ -4124,8 +4786,7 @@
     }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
-      if (el.btnSaveNextFlagged) el.btnSaveNextFlagged.click();
-      else if (el.btnSaveInspector) el.btnSaveInspector.click();
+      saveAndAdvanceFlagged();
       return;
     }
     if (e.altKey && e.key === 'ArrowLeft') {
@@ -4159,6 +4820,7 @@
   window.addEventListener('click', (e) => {
     if (e.target === el.inspectorModal) el.inspectorModal.style.display = 'none';
     if (e.target === el.coSettingsModal) closeCoSettingsModal();
+    if (e.target === el.studentListModal) closeStudentListModal();
     if (e.target === el.releaseNotesModal) el.releaseNotesModal.style.display = 'none';
   });
 
@@ -4332,5 +4994,6 @@
     window.computeCoAttainment = computeCoAttainment;
     window.normalizeCoConfig = normalizeCoConfig;
     window.sanitizeAndValidateQMark = sanitizeAndValidateQMark;
+    window.evaluateInspectorSheetHealth = evaluateInspectorSheetHealth;
   }
 })();

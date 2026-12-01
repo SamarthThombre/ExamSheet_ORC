@@ -200,14 +200,17 @@ def test_frontend_csv_co_and_xlsx_oracle(tmp_path):
     const fs = require('fs');
     const {{ buildResultsCSV, computeCoAttainment, buildCOWorkbookXlsx }} = require({json.dumps(app_js)});
 
-    // 1. Standard 9-column CSV schema
+    // 1. Updated 9-column CSV schema (filename removed, student_name included)
     const sheetsBoundary = [
-      {{ filename: 'b1.png', final_enrolment: '0801CA251001', final_total_marks: 33, q1: 10, q2: 9, q3: 7, q4: 6.5, q5: '' }}
+      {{ filename: 'b1.png', final_enrolment: '0801CA251001', student_name: 'Alice Boundary', final_total_marks: 33, q1: 10, q2: 9, q3: 7, q4: 6.5, q5: '' }}
     ];
     const csv = buildResultsCSV(sheetsBoundary, 'CT10212');
     const lines = csv.split('\\r\\n');
-    if (lines[0] !== 'filename,subject_code,enrolment_no,marks,q1,q2,q3,q4,q5') {{
+    if (lines[0] !== 'subject_code,enrolment_no,student_name,marks,q1,q2,q3,q4,q5') {{
       throw new Error('Unexpected CSV header: ' + lines[0]);
+    }}
+    if (!lines[1].startsWith('CT10212,0801CA251001,Alice Boundary,33,')) {{
+      throw new Error('Unexpected CSV row: ' + lines[1]);
     }}
 
     // 2. CO boundary math (T=14, L3 > 65%, L2 >= 50%)

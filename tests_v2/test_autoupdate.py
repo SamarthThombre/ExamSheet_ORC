@@ -273,3 +273,37 @@ def test_trigger_safe_self_upgrade_dry_run_drains_and_builds_helper(tmp_path, mo
     assert "/SILENT" in text
     helper.unlink(missing_ok=True)
 
+
+def test_api_system_exit_respects_active_jobs_and_invokes_callback(tmp_path, monkeypatch):
+    from app.jobs import job_store
+
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    callback_calls = []
+    monkeypatch.setattr(app.state, "request_shutdown_fn", lambda: callback_calls.append("shutdown"), raising=False)
+    monkeypatch.setattr(job_store, "list_active_count", lambda: 1)
+    monkeypatch.setattr(job_store, "initiate_shutdown", lambda: callback_calls.append("drain"))
+
+    with TestClient(app, headers={"X-API-Key": ADMIN_DEFAULT_KEY}) as client:
+        # 1. Active job refuses normal exit with 409
+        r_conflict = client.post("/v2/system/exit", json={"force": False})
+        assert r_conflict.status_code == 409
+        assert "OCR job(s)" in r_conflict.json()["detail"]
+        assert callback_calls == []
+
+        # 2. force=True succeeds and invokes registered shutdown callback + backup exit command
+        r_force = client.post("/v2/system/exit", json={"force": True})
+        assert r_force.status_code == 200
+        assert r_force.json()["exiting"] is True
+        assert r_force.json()["forced"] is True
+        assert callback_calls == ["drain", "shutdown"]
+        cmd_data = json.loads(updater.get_command_path().read_text(encoding="utf-8"))
+        assert cmd_data["action"] == "exit"
+
+        # 3. Idle server succeeds without force
+        monkeypatch.setattr(job_store, "list_active_count", lambda: 0)
+        r_clean = client.post("/v2/system/exit")
+        assert r_clean.status_code == 200
+        assert r_clean.json()["exiting"] is True
+
+

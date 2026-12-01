@@ -476,6 +476,11 @@ def process_pending_update_command(
         pass
 
     action = str(cmd.get("action") or "").strip().lower()
+    if action == "exit":
+        if request_stop_fn is not None:
+            request_stop_fn()
+        return {"exiting": True}
+
     if action == "check":
         res = check_for_updates(current_version=current_version, force=True)
         if notify_fn:

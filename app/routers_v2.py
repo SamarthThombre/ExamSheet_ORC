@@ -20,7 +20,7 @@ from pydantic import BaseModel
 import numpy as np
 
 from app.config import settings
-from app.auth import KeyInfo, get_current_key
+from app.auth import KeyInfo, get_current_key, require_admin
 from app.validators import (
     validate_content_type,
     validate_magic_bytes,
@@ -1263,5 +1263,48 @@ async def post_system_update_action(
         )
 
     return {"accepted": True, "action": action, "status": _build_update_status_payload()}
+
+
+class SystemExitRequest(BaseModel):
+    force: bool = False
+
+
+@router.post("/system/exit", summary="Gracefully drain and shut down ExamScan Desktop")
+async def post_system_exit(
+    request: Request,
+    req: Optional[SystemExitRequest] = None,
+    admin: KeyInfo = Depends(require_admin),
+):
+    """
+    Drains jobs and initiates full ExamScan Desktop process shutdown.
+    Refuses with 409 Conflict while active OCR jobs are running unless force=true.
+    """
+    from app.jobs import job_store
+
+    force = bool(req.force) if req is not None else False
+    active_jobs = job_store.list_active_count()
+    if active_jobs > 0 and not force:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot exit while {active_jobs} OCR job(s) are still processing. Confirm force exit to abort.",
+        )
+
+    job_store.initiate_shutdown()
+
+    state_dir = _get_update_state_dir()
+    _write_local_json(
+        state_dir / "update_command.json",
+        {
+            "action": "exit",
+            "force": force,
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+
+    shutdown_fn = getattr(request.app.state, "request_shutdown_fn", None)
+    if callable(shutdown_fn):
+        shutdown_fn()
+
+    return {"exiting": True, "active_jobs": active_jobs, "forced": force}
 
 

@@ -261,6 +261,12 @@ def test_frontend_mern_co_boxes_and_layout():
         "btnExportCoCsv",
         "btnExportCoPdf",
         "inspectorSumStatusBadge",
+        "nobtnStatus",
+        "inspectorStatusHint",
+        "btnHomeNav",
+        "btnExitAppNav",
+        "editStudentName",
+        "studentListModal",
         "sugQ1",
         "sugQ5",
         "coCardGrid",
@@ -273,7 +279,7 @@ def test_frontend_mern_co_boxes_and_layout():
     ]:
         assert marker in html, f"frontend/index.html missing UX element: {marker}"
 
-    for removed in ["countAvgTotal", "countAvgConf", "inspectorSumBox"]:
+    for removed in ["countAvgTotal", "countAvgConf", "inspectorSumBox", "inspectorFormatBadge"]:
         assert removed not in html, f"frontend/index.html still contains removed element: {removed}"
 
     for css_cls in [
@@ -284,8 +290,9 @@ def test_frontend_mern_co_boxes_and_layout():
         ".status-chip",
         ".export-dropdown-menu",
         ".sum-header-badge",
-        ".btn-status-ok",
-        ".btn-status-danger",
+        ".status-display-box",
+        ".status-display-ok",
+        ".status-display-danger",
         ".reason-verified",
         ".q-input-invalid",
     ]:
@@ -364,6 +371,148 @@ process.stdout.write(JSON.stringify({{
         assert pdf_raw.startswith(b"%PDF-1.4")
         assert b"xref" in pdf_raw
         assert pdf_raw.rstrip().endswith(b"%%EOF")
+
+    # Verify structured absolute Tm column coordinates & pypdfium2 text extraction on Marks/CO PDFs
+    import pypdfium2 as pdfium
+
+    marks_pdf_raw = __import__("base64").b64decode(out["marksPdfB64"])
+    co_pdf_raw = __import__("base64").b64decode(out["coPdfB64"])
+    assert b"1 0 0 1 144 " in marks_pdf_raw and b" Tm " in marks_pdf_raw
+    assert b"1 0 0 1 128 " in co_pdf_raw and b" Tm " in co_pdf_raw
+
+    for pdf_bytes, expected_tokens in (
+        (marks_pdf_raw, ["0801CA251001", "Test Student", "VERIFIED"]),
+        (co_pdf_raw, ["0801CA251001", "Test Student", "CO1"]),
+    ):
+        doc = pdfium.PdfDocument(pdf_bytes)
+        try:
+            page = doc[0]
+            txt = page.get_textpage().get_text_range()
+            for tok in expected_tokens:
+                assert tok in txt, f"PDF missing expected token {tok!r}"
+        finally:
+            doc.close()
+
     binder_raw = __import__("base64").b64decode(out["binderPdfB64"])
     assert b"/DCTDecode" in binder_raw
+
+
+def test_v240_nobtnstatus_strict_health_rules():
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("Node.js unavailable in environment")
+
+    app_js = (PROJECT_ROOT / "frontend" / "app.js").as_posix()
+    node_script = f"""
+const app = require({json.dumps(app_js)});
+const assert = require('assert');
+
+// 1. Clean unrostered sheet passes OK even when studentName is blank
+assert.strictEqual(app.evaluateInspectorSheetHealth({{
+  roll: '0801CA251001', studentName: '', qRawValues: [10, 10, 10, 10, 10], totalRaw: 50, rosterList: []
+}}).isOk, true);
+
+// 2. Rostered sheet fails Not OK when studentName is empty
+const rBlankName = app.evaluateInspectorSheetHealth({{
+  roll: '0801CA251001', studentName: '', qRawValues: [10, 10, 10, 10, 10], totalRaw: 50, rosterList: ['0801CA251001']
+}});
+assert.strictEqual(rBlankName.isOk, false);
+assert.ok(rBlankName.reasons.some(x => x.includes('student name')));
+
+// 3. Empty Q5 fails Not OK
+assert.strictEqual(app.evaluateInspectorSheetHealth({{
+  roll: '0801CA251001', studentName: 'A', qRawValues: [10, 10, 10, 10, ''], totalRaw: 40, rosterList: ['0801CA251001']
+}}).isOk, false);
+
+// 4. Non-.5 step or Q > 14 or Total > 70 fails Not OK
+assert.strictEqual(app.evaluateInspectorSheetHealth({{
+  roll: '0801CA251001', studentName: 'A', qRawValues: [10.3, 10, 10, 10, 10], totalRaw: 50, rosterList: ['0801CA251001']
+}}).isOk, false);
+assert.strictEqual(app.evaluateInspectorSheetHealth({{
+  roll: '0801CA251001', studentName: 'A', qRawValues: [14.5, 10, 10, 10, 10], totalRaw: 54.5, rosterList: ['0801CA251001']
+}}).isOk, false);
+assert.strictEqual(app.evaluateInspectorSheetHealth({{
+  roll: '0801CA251001', studentName: 'A', qRawValues: [14, 14, 14, 14, 14], totalRaw: 71, rosterList: ['0801CA251001']
+}}).isOk, false);
+
+// 5. Duplicate enrolment or short invalid roll fails Not OK
+assert.strictEqual(app.evaluateInspectorSheetHealth({{
+  roll: '0801CA251001', studentName: 'A', qRawValues: [10, 10, 10, 10, 10], totalRaw: 50, otherRolls: ['0801CA251001']
+}}).isOk, false);
+assert.strictEqual(app.evaluateInspectorSheetHealth({{
+  roll: '123', studentName: 'A', qRawValues: [10, 10, 10, 10, 10], totalRaw: 50
+}}).isOk, false);
+
+// 6. Full valid rostered sheet passes OK (including .5 rounded agreement)
+assert.strictEqual(app.evaluateInspectorSheetHealth({{
+  roll: '0801CA251001', studentName: 'Alice', qRawValues: [12, 11.5, 11.5, 13, 5.5], totalRaw: 54, rosterList: ['0801CA251001']
+}}).isOk, true);
+"""
+    res = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Node validation script failed: {res.stderr}"
+
+
+def test_v240_pdf_width_guard_and_modal_filter_scoping():
+    import shutil
+    import subprocess
+    import pypdfium2 as pdfium
+
+    app_js = (PROJECT_ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
+    # Ensure Review Table chip listener is scoped to [data-filter] and does not collide with modal data-sfilter chips
+    assert ".chip-btn[data-filter]" in app_js
+    assert "document.querySelectorAll('.metric-card, .chip-btn')" not in app_js
+    # Ensure deleting/missing roster entries clears stale student_name on save
+    assert "else {\n          s.student_name = '';" in app_js or "else {\r\n          s.student_name = '';" in app_js
+
+    if shutil.which("node") is None:
+        pytest.skip("Node.js unavailable in environment")
+
+    js_path = (PROJECT_ROOT / "frontend" / "app.js").as_posix()
+    node_script = f"""
+const app = require({json.dumps(js_path)});
+const sheets = [
+  {{
+    id: 1,
+    final_enrolment: '0801CA251077',
+    final_total_marks: 60,
+    q1: 14, q2: 12, q3: 12, q4: 11, q5: 11,
+    is_confirmed: true, needs_review: false, rescan_recommended: false
+  }}
+];
+const roster = {{
+  '0801CA251077': {{ roll: '0801CA251077', name: 'MOHAMMAD HASSAN KHAN WWWWWWWWW', email: '' }}
+}};
+const cfg = app.normalizeCoConfig({{}});
+const marksPdf = app.buildMarksReportPdf(sheets, 'CT10718', roster, 'MidSem');
+const coPdf = app.buildCoReportPdf(sheets, 'CT10718', roster, cfg, 'MidSem');
+process.stdout.write(JSON.stringify({{
+  marksPdfB64: Buffer.from(marksPdf).toString('base64'),
+  coPdfB64: Buffer.from(coPdf).toString('base64')
+}}));
+"""
+    res = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Node script failed: {res.stderr}"
+    out = json.loads(res.stdout)
+
+    marks_pdf_raw = __import__("base64").b64decode(out["marksPdfB64"])
+    co_pdf_raw = __import__("base64").b64decode(out["coPdfB64"])
+
+    doc = pdfium.PdfDocument(marks_pdf_raw)
+    try:
+        txt = doc[0].get_textpage().get_text_range()
+        assert "WWWW14" not in txt
+        assert "MOHAMMAD HASSAN" in txt and "..." in txt
+    finally:
+        doc.close()
+
+    doc = pdfium.PdfDocument(co_pdf_raw)
+    try:
+        txt = doc[0].get_textpage().get_text_range()
+        assert "WWWW60" not in txt
+        assert "MOHAMMAD HASSAN" in txt and "..." in txt
+    finally:
+        doc.close()
+
 

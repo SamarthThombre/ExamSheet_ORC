@@ -2,6 +2,18 @@
 
 All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
 
+## [2.4.0] - 2026-12-01 (Strict Inspector Status, Roster Editor, PDF Alignment & App Exit)
+
+### Added & Fixed
+- **Non-Clickable Fixed-Width Inspector Status (`nobtnStatus`) & Expanded Validation (`frontend/`)**:
+  - Replaced clickable Inspector status button with a fixed-width read-only badge (`112x38px`) strictly displaying green `OK` or red `Not OK` with inline blocking hints (`#inspectorStatusHint`), enforcing complete `0..14` half-mark `Q1..Q5`, `0..70` Total, unique alphanumeric enrolment, sum agreement, declared subject consistency, and required student name when a roster is loaded.
+  - Restored missing Inspector `<div class="inspector-section">` closing tag and removed dead `inspectorFormatBadge` reference.
+- **Navbar Home Navigation & Full App Shutdown (`app/routers_v2.py`, `packaging/`, `frontend/`, `docs/API.md`)**:
+  - Added navbar **Home** (`#btnHomeNav`) and **Exit App** (`#btnExitAppNav`) controls backed by `POST /v2/system/exit` (refuses while active jobs exist unless forced, drains jobs, stops Win32 tray + Uvicorn with 3s watchdog).
+- **Interactive Student List Editor, Inline Names, CSV Schema & Aligned PDFs (`frontend/`)**:
+  - Added inline `+ Add name` / click-to-edit student name controls in the Review table, `#editStudentName` in Inspector (persisting `student_name`/`student_email` into SQLite history), and full interactive **Student List** modal (`All`, `Missing Name`, `Missing Sheet`, add/edit/remove rows, merge CSV, export updated roster CSV).
+  - Removed `filename` from Marks CSV export (`subject_code,enrolment_no,student_name,marks,q1,q2,q3,q4,q5`) and upgraded Marks/CO PDFs to use absolute `Tm` column positioning (`1 0 0 1 x y Tm`).
+
 ## [2.3.0] - 2026-12-01 (UX Polish, Validation, Unified Export Dropdown & Auto-Update)
 
 ### Added & Fixed

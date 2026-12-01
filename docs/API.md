@@ -179,4 +179,5 @@ ExamScan's FastAPI routes never make outbound network calls. Update status is fe
 
 - `GET /v2/system/update-status`: Reads cached local update status, release notes, user skip/dismiss preferences, and live active job count (`can_install_now`).
 - `POST /v2/system/update-action`: Accepts `{"action": "check" | "install" | "skip" | "dismiss" | "clear_skip"}` (requires `X-API-Key`; refuses `install` with `409 Conflict` if active OCR jobs exist).
+- `POST /v2/system/exit`: Gracefully drains jobs and shuts down the ExamScan Desktop server process (`409 Conflict` if active jobs exist unless `{"force": true}`, requires admin `X-API-Key`).
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ExamScan Desktop — Exam Marks &amp; CO Verification Portal</title>
-  <link rel="stylesheet" href="styles.css?v=2.3.0" />
+  <link rel="stylesheet" href="styles.css?v=2.4.0" />
 </head>
 <body class="bg-slate-50">
   <!-- Top Navigation Bar (MERN Navbar style) -->
@@ -23,7 +23,7 @@
         <div class="brand-info">
           <div class="brand-name-row">
             <span class="brand-title-dark">ExamScan</span><span class="brand-title-indigo">Desktop</span>
-            <span class="brand-version-badge font-mono">v2.3.0</span>
+            <span class="brand-version-badge font-mono">v2.4.0</span>
           </div>
           <span class="brand-subtitle">Offline OCR v2 Teacher Verification Portal</span>
         </div>
@@ -36,9 +36,19 @@
           <span id="serverPingMs" class="ping-badge">-- ms</span>
         </div>
 
+        <button type="button" id="btnHomeNav" class="btn btn-slate-outline" style="display: none;" title="Return to Home screen (keeps saved history)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+          Home
+        </button>
+
         <button id="btnNewBatchNav" class="btn btn-indigo-soft" style="display: none;">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
           New Batch
+        </button>
+
+        <button type="button" id="btnExitAppNav" class="btn btn-danger-outline" title="Save batch and close ExamScan Desktop completely">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
+          Exit App
         </button>
       </div>
     </div>
@@ -565,6 +575,11 @@
             </div>
 
             <div class="field-edit-group mt-3">
+              <label for="editStudentName">Student Name</label>
+              <input type="text" id="editStudentName" placeholder="e.g. Aarav Sharma" class="form-input form-input-slate" />
+            </div>
+
+            <div class="field-edit-group mt-3">
               <label for="editTotalMarks">Total Marks</label>
               <div class="input-with-raw">
                 <input type="number" id="editTotalMarks" class="form-input form-input-slate mono" min="0" max="100" step="0.5" />
@@ -612,20 +627,16 @@
               </div>
               <div id="qMarksSuggestions" class="suggestion-row" style="display: none;"></div>
             </div>
-
-            <div class="field-edit-group mt-3">
-              <label>Detected Format</label>
-              <span id="inspectorFormatBadge" class="badge badge-indigo font-mono">Format A</span>
-            </div>
           </div>
 
           <div class="inspector-actions">
             <div class="inspector-action-row">
-              <button id="btnSaveNextFlagged" type="button" class="btn btn-status-action btn-status-ok" title="Shortcut: Ctrl+Enter">Status: OK (Save)</button>
-              <button id="btnSaveInspector" type="button" class="btn btn-secondary" title="Save and step to next sheet">Save &amp; Next</button>
+              <div id="nobtnStatus" class="status-display-box status-display-danger" role="status" aria-live="polite" aria-disabled="true">Not OK</div>
+              <button id="btnSaveInspector" type="button" class="btn btn-primary" title="Save and step to next sheet (Ctrl+Enter)">Save &amp; Next</button>
               <button id="btnDeleteSheetInspector" type="button" class="btn btn-danger-outline" title="Remove this sheet from the batch">Delete</button>
             </div>
-            <div class="shortcut-hint-line">Ctrl+Enter Confirm &amp; Next Flagged &bull; Alt+&larr;/&rarr; Prev/Next &bull; Ctrl+Scroll/Pinch or +/-/0 Zoom &bull; Esc Close</div>
+            <div id="inspectorStatusHint" class="inspector-status-hint" style="display: none;"></div>
+            <div class="shortcut-hint-line">Ctrl+Enter Save &amp; Next Flagged &bull; Alt+&larr;/&rarr; Prev/Next &bull; Ctrl+Scroll/Pinch or +/-/0 Zoom &bull; Esc Close</div>
           </div>
         </div>
       </div>
@@ -672,9 +683,75 @@
     </div>
   </div>
 
+  <!-- ========================================== -->
+  <!-- MODAL: STUDENT LIST & ROSTER EDITOR        -->
+  <!-- ========================================== -->
+  <div id="studentListModal" class="modal-overlay no-print" style="display: none;">
+    <div class="modal-dialog modal-dialog-lg">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <h3>Class Student List &amp; Missing Names</h3>
+          <span class="text-muted" id="studentListModalSubtitle" style="font-size: 0.78rem;">Add missing student names, merge CSV rosters, or export updated list</span>
+        </div>
+        <button class="btn-close" id="btnCloseStudentList">&times;</button>
+      </div>
+      <div class="modal-body student-modal-body">
+        <div class="student-modal-toolbar">
+          <div class="filter-chips" id="studentModalFilterChips">
+            <button type="button" class="chip-btn active" data-sfilter="ALL">All (<span id="sCountAll">0</span>)</button>
+            <button type="button" class="chip-btn" data-sfilter="MISSING_NAME">Missing Name (<span id="sCountMissingName">0</span>)</button>
+            <button type="button" class="chip-btn" data-sfilter="MISSING_SHEET">Missing Sheet (<span id="sCountMissingSheet">0</span>)</button>
+          </div>
+          <div class="search-box" style="min-width: 220px;">
+            <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <input type="text" id="inputStudentModalSearch" placeholder="Search roll, name, email..." class="search-input mono" />
+          </div>
+        </div>
+        <div class="student-modal-table-wrap">
+          <table class="review-table student-modal-table">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th style="min-width: 155px;">Enrolment No</th>
+                <th style="min-width: 195px;">Student Name</th>
+                <th style="min-width: 195px;">Email (Optional)</th>
+                <th style="width: 118px;">Match</th>
+                <th style="width: 64px; text-align: right;">Remove</th>
+              </tr>
+            </thead>
+            <tbody id="studentListTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer student-modal-footer">
+        <div class="student-footer-left">
+          <button type="button" id="btnAddStudentRow" class="btn btn-indigo-soft btn-sm">+ Add Student Row</button>
+          <button type="button" id="btnImportRosterModal" class="btn btn-slate-outline btn-sm">Import / Merge CSV</button>
+          <input type="file" id="inputRosterModalFile" accept=".csv,.txt" style="display: none;" />
+          <button type="button" id="btnDownloadRosterCsv" class="btn btn-slate-outline btn-sm">Download Roster CSV</button>
+        </div>
+        <div class="student-footer-right">
+          <button type="button" id="btnCancelStudentList" class="btn btn-secondary btn-sm">Cancel</button>
+          <button type="button" id="btnSaveStudentList" class="btn btn-primary btn-sm">Save Changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- OVERLAY: SAFE APP SHUTDOWN CONFIRMATION    -->
+  <!-- ========================================== -->
+  <div id="appExitedOverlay" class="modal-overlay no-print" style="display: none;">
+    <div class="modal-dialog modal-dialog-sm" style="text-align: center; padding: 2rem 1.5rem;">
+      <div style="font-size: 2rem; margin-bottom: 0.5rem;">&#9211;</div>
+      <h3 style="margin: 0 0 0.5rem;">ExamScan Desktop Closed Safely</h3>
+      <p class="text-muted" style="margin: 0;">Your batch history is saved locally in SQLite. You may close this browser tab now.</p>
+    </div>
+  </div>
+
   <!-- Notification Toast Container -->
   <div id="toastContainer" class="toast-container no-print"></div>
 
-  <script src="app.js?v=2.3.0"></script>
+  <script src="app.js?v=2.4.0"></script>
 </body>
 </html>

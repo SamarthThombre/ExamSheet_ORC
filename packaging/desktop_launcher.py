@@ -277,6 +277,7 @@ def main() -> None:
     tray_app = None
 
     def _request_stop() -> None:
+        stop_event.set()
         try:
             req = urllib.request.Request(
                 f"{api_base_url}/v2/jobs/drain-shutdown",
@@ -287,6 +288,19 @@ def main() -> None:
         except Exception:
             pass
         server.should_exit = True
+        if tray_app is not None:
+            try:
+                tray_app.stop()
+            except Exception:
+                pass
+
+        def _force_exit_watchdog() -> None:
+            time.sleep(3.0)
+            os._exit(0)
+
+        threading.Thread(target=_force_exit_watchdog, daemon=True).start()
+
+    app.state.request_shutdown_fn = _request_stop
 
     def _notify_user(title: str, msg: str) -> None:
         if tray_app is not None:
