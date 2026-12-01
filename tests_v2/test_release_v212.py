@@ -258,6 +258,7 @@ def test_frontend_csv_co_and_xlsx_oracle(tmp_path):
         "xl/styles.xml",
         "xl/worksheets/sheet1.xml",
         "xl/worksheets/sheet2.xml",
+        "xl/worksheets/sheet3.xml",
     }
 
     for p_str, expect_names in ((xlsx_3col, True), (xlsx_1col, False)):
@@ -269,6 +270,7 @@ def test_frontend_csv_co_and_xlsx_oracle(tmp_path):
             wb_xml = zf.read("xl/workbook.xml").decode("utf-8")
             assert "Detailed CO Attainment" in wb_xml
             assert "Summary CO Attainment" in wb_xml
+            assert "CO-PO &amp; PSO Attainment" in wb_xml
             s1_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
             s2_xml = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
             assert "Class Average" in s2_xml

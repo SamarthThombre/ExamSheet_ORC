@@ -6,6 +6,7 @@ and fast downscaled Hough rotation deskew for Format A and Format B.
 
 from typing import List, Tuple, Dict, Any, Optional
 import sys
+import threading
 from pathlib import Path
 import cv2
 import numpy as np
@@ -21,14 +22,17 @@ class DualAnchorTableDetector:
 
     def __init__(self, template_cache: Optional[Dict[str, np.ndarray]] = None):
         self.templates: Dict[str, np.ndarray] = template_cache or {}
+        self._tmpl_lock = threading.Lock()
 
     def _get_template(self, rel_path: str) -> Optional[np.ndarray]:
-        if rel_path in self.templates:
-            return self.templates[rel_path]
+        with self._tmpl_lock:
+            if rel_path in self.templates:
+                return self.templates[rel_path]
         full_path = PROJECT_ROOT / rel_path
         if full_path.exists():
             tmpl = cv2.imread(str(full_path))
-            self.templates[rel_path] = tmpl
+            with self._tmpl_lock:
+                self.templates[rel_path] = tmpl
             return tmpl
         return None
 

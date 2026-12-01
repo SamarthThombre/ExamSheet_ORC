@@ -253,6 +253,11 @@ def test_frontend_mern_co_boxes_and_layout():
         f'href="styles.css?v={ver}"',
         f'src="app.js?v={ver}"',
         "metric-cards-4",
+        "metric-cards-5",
+        "countVerified",
+        "countAlright",
+        "chipVerifiedCount",
+        "chipAlrightCount",
         "exportDropdownWrap",
         "btnExportDropdownToggle",
         "exportDropdownMenu",
@@ -272,7 +277,10 @@ def test_frontend_mern_co_boxes_and_layout():
         "sugQ5",
         "coCardGrid",
         "coOverallLevelBadge",
+        "coPoSummaryStrip",
         "coSettingsModal",
+        "poMatrixTable",
+        "coTabIndirect",
         "btnOpenCoSettings",
         "btnStudentListInfo",
         "inputNewCoMaxMarks",
@@ -280,21 +288,26 @@ def test_frontend_mern_co_boxes_and_layout():
     ]:
         assert marker in html, f"frontend/index.html missing UX element: {marker}"
 
-    for removed in ["countAvgTotal", "countAvgConf", "inspectorSumBox", "inspectorFormatBadge"]:
+    for removed in ["countAvgTotal", "countAvgConf", "inspectorSumBox", "inspectorFormatBadge", "countOk", "chipOkCount"]:
         assert removed not in html, f"frontend/index.html still contains removed element: {removed}"
 
     for css_cls in [
         ".co-boxes-grid",
         ".co-box-card",
         ".metric-cards-4",
+        ".metric-cards-5",
         ".qmarks-inline-grid",
         ".status-chip",
+        ".status-chip-verified",
+        ".status-chip-alright",
         ".export-dropdown-menu",
         ".sum-header-badge",
         ".status-display-box",
         ".status-display-ok",
         ".status-display-danger",
         ".reason-verified",
+        ".reason-alright",
+        ".po-matrix-table",
         ".q-input-invalid",
     ]:
         assert css_cls in css, f"frontend/styles.css missing style: {css_cls}"
@@ -334,10 +347,21 @@ const sheets = [
     final_enrolment: '0801CA251001',
     final_total_marks: 54,
     q1: 12, q2: 11.5, q3: 11.5, q4: 13, q5: 5.5,
-    is_confirmed: true, needs_review: false, rescan_recommended: false
+    is_confirmed: true, verified_by_user: true, needs_review: false, rescan_recommended: false
+  }},
+  {{
+    id: 2,
+    filename: 'p2.jpg',
+    final_enrolment: '0801CA251002',
+    final_total_marks: 50,
+    q1: 10, q2: 10, q3: 10, q4: 10, q5: 10,
+    is_confirmed: false, verified_by_user: false, needs_review: false, rescan_recommended: false
   }}
 ];
-const roster = {{ '0801CA251001': {{ roll: '0801CA251001', name: 'Test Student', email: 't@example.edu' }} }};
+const roster = {{
+  '0801CA251001': {{ roll: '0801CA251001', name: 'Test Student', email: 't@example.edu' }},
+  '0801CA251002': {{ roll: '0801CA251002', name: 'Auto Clean', email: 'a@example.edu' }}
+}};
 const cfg = app.normalizeCoConfig({{}});
 
 const marksXlsx = app.buildMarksWorkbookXlsx(sheets, 'CT10718', roster, 'MidSem');
@@ -382,7 +406,7 @@ process.stdout.write(JSON.stringify({{
     assert b"1 0 0 1 128 " in co_pdf_raw and b" Tm " in co_pdf_raw
 
     for pdf_bytes, expected_tokens in (
-        (marks_pdf_raw, ["0801CA251001", "Test Student", "VERIFIED"]),
+        (marks_pdf_raw, ["0801CA251001", "Test Student", "VERIFIED", "0801CA251002", "Auto Clean", "ALRIGHT"]),
         (co_pdf_raw, ["0801CA251001", "Test Student", "CO1"]),
     ):
         doc = pdfium.PdfDocument(pdf_bytes)

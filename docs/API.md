@@ -169,9 +169,11 @@ Persists processed UI batch snapshots in SQLite (`jobs.db`) for reloading in the
 
 ## 5. Multi-Page PDF Conversion (`/v2/convert-pdf`)
 
-Requires `X-API-Key`. Splits an uploaded multi-page `.pdf` bundle offline using `pypdfium2` (up to 100 pages / 50 MB) and returns per-page JPEG images for staging or processing:
+Requires `X-API-Key`. Streams an uploaded multi-page `.pdf` bundle to temp disk offline using `pypdfium2` (up to `MAX_PDF_PAGES=250` pages / `MAX_PDF_UPLOAD_MB=200` MB) and returns per-page JPEG images for staging or processing:
 
-- `POST /v2/convert-pdf`: Accepts multipart `file` (`.pdf`), optional `scale` (`2.0` default), and returns `{"success": true, "total_pages": N, "pages": [...]}`.
+- `POST /v2/convert-pdf`: Accepts multipart `file` (`.pdf`), optional `scale` (`2.0` default), and optional `mode` (`"base64"` default or `"staged"` for disk-backed zero-copy session files under `uploads/pdf_sessions/{session_id}`).
+- `GET /v2/pdf-sessions/{session_id}/{filename}`: Retrieves a staged PDF page JPEG thumbnail/scan for an active session (`X-API-Key` required).
+- `POST /v2/predict-staged`: Runs OCR v2 directly against a disk-staged PDF page (`session_id`, `filename`) without client re-upload (`X-API-Key` required).
 
 ## 6. Desktop Update Coordination (Local-Only / Zero Outbound Calls)
 

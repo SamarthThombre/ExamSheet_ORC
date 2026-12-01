@@ -281,32 +281,40 @@ def compute_sum_status(
 
 
 _SHARED_ORT_SESSION: Optional[Any] = None
+_ORT_SESSION_LOCK = None
 
 
 def get_ort_session(threads: Optional[int] = None, model_path: Optional[str] = None):
     """Factory helper to obtain an ONNX Runtime InferenceSession for PP-OCRv6, cached as singleton to preserve RAM."""
-    global _SHARED_ORT_SESSION
-    if _SHARED_ORT_SESSION is not None and model_path is None:
-        return _SHARED_ORT_SESSION
+    global _SHARED_ORT_SESSION, _ORT_SESSION_LOCK
+    if _ORT_SESSION_LOCK is None:
+        import threading
+        _ORT_SESSION_LOCK = threading.Lock()
 
-    import onnxruntime as ort
-    num_threads = int(os.getenv("ORT_THREADS", str(threads if threads is not None else 1)))
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = num_threads
-    opts.inter_op_num_threads = 1
-    opts.enable_cpu_mem_arena = False
-    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    if model_path is None:
-        vendored = PROJECT_ROOT / "models" / "PP-OCRv6_medium_rec_onnx" / "inference.onnx"
-        if vendored.exists():
-            model_path = str(vendored)
-        else:
-            model_path = str(Path.home() / ".paddlex" / "official_models" / "PP-OCRv6_medium_rec_onnx" / "inference.onnx")
-    sess = ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
-    if model_path == str(PROJECT_ROOT / "models" / "PP-OCRv6_medium_rec_onnx" / "inference.onnx"):
-        _SHARED_ORT_SESSION = sess
-    return sess
+    with _ORT_SESSION_LOCK:
+        if _SHARED_ORT_SESSION is not None and model_path is None:
+            return _SHARED_ORT_SESSION
+
+        import onnxruntime as ort
+        default_workers = int(os.getenv("WORKERS", "2"))
+        default_threads = 2 if default_workers > 1 else 4
+        num_threads = int(os.getenv("ORT_THREADS", str(threads if threads is not None else default_threads)))
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, num_threads)
+        opts.inter_op_num_threads = 1
+        opts.enable_cpu_mem_arena = False
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if model_path is None:
+            vendored = PROJECT_ROOT / "models" / "PP-OCRv6_medium_rec_onnx" / "inference.onnx"
+            if vendored.exists():
+                model_path = str(vendored)
+            else:
+                model_path = str(Path.home() / ".paddlex" / "official_models" / "PP-OCRv6_medium_rec_onnx" / "inference.onnx")
+        sess = ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
+        if model_path == str(PROJECT_ROOT / "models" / "PP-OCRv6_medium_rec_onnx" / "inference.onnx"):
+            _SHARED_ORT_SESSION = sess
+        return sess
 
 
 # -----------------------------------------------------------------------------

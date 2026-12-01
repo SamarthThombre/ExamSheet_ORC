@@ -24,6 +24,45 @@
     return [1, 2, 3, 4, 5].map(q => ({ q, co: `CO${q}`, maxMarks: m }));
   }
 
+  const PO_KEYS = [
+    'PO1', 'PO2', 'PO3', 'PO4', 'PO5', 'PO6',
+    'PO7', 'PO8', 'PO9', 'PO10', 'PO11', 'PO12',
+    'PSO1', 'PSO2', 'PSO3',
+  ];
+
+  function createEmptyPoMatrix() {
+    const m = {};
+    for (let i = 1; i <= 5; i++) {
+      const row = {};
+      PO_KEYS.forEach(k => { row[k] = null; });
+      m[`CO${i}`] = row;
+    }
+    return m;
+  }
+
+  function normalizePoMatrix(rawMatrix) {
+    const base = createEmptyPoMatrix();
+    if (!rawMatrix || typeof rawMatrix !== 'object') return base;
+    for (let i = 1; i <= 5; i++) {
+      const coKey = `CO${i}`;
+      const srcRow = rawMatrix[coKey] && typeof rawMatrix[coKey] === 'object' ? rawMatrix[coKey] : {};
+      PO_KEYS.forEach(k => {
+        const v = Number(srcRow[k]);
+        base[coKey][k] = (v === 1 || v === 2 || v === 3) ? v : null;
+      });
+    }
+    return base;
+  }
+
+  function normalizeCoLevelsArray(arr) {
+    return [0, 1, 2, 3, 4].map(i => {
+      if (!Array.isArray(arr) || arr[i] === null || arr[i] === undefined || arr[i] === '') return null;
+      const n = Number(arr[i]);
+      if (!Number.isFinite(n)) return null;
+      return Math.max(0, Math.min(3, n));
+    });
+  }
+
   function normalizeCoConfig(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const maxMarks = Number(src.maxMarks) > 0 ? Number(src.maxMarks) : 14;
@@ -36,7 +75,168 @@
       const qMax = Number(found.maxMarks) > 0 ? Number(found.maxMarks) : maxMarks;
       return { q: qNum, co: coStr, maxMarks: qMax };
     });
-    return { maxMarks, l3Pct, l2Pct, questions };
+
+    const rawInd = src.indirect && typeof src.indirect === 'object' ? src.indirect : {};
+    const indEnabled = Boolean(rawInd.enabled);
+    const surveyRows = Array.isArray(rawInd.surveyRows)
+      ? rawInd.surveyRows.map(r => ({
+        roll: String((r && r.roll) || '').trim().toUpperCase(),
+        name: String((r && r.name) || '').trim(),
+        email: String((r && r.email) || '').trim(),
+        q: [0, 1, 2, 3, 4].map(qi => {
+          const val = r && Array.isArray(r.q) ? Number(r.q[qi]) : NaN;
+          return Number.isFinite(val) ? Math.max(0, Math.min(3, val)) : null;
+        }),
+      }))
+      : [];
+
+    const rawSec = src.secondaryCo && typeof src.secondaryCo === 'object' ? src.secondaryCo : {};
+    const rawSecWeight = Number(rawSec.weightPct);
+    const secWeightPct = Number.isFinite(rawSecWeight) ? Math.max(0, Math.min(100, rawSecWeight)) : 30;
+
+    const rawDirectW = Number(src.directWeightPct);
+    const directWeightPct = Number.isFinite(rawDirectW)
+      ? Math.max(0, Math.min(100, rawDirectW))
+      : (indEnabled ? 80 : 100);
+
+    return {
+      maxMarks,
+      l3Pct,
+      l2Pct,
+      questions,
+      directWeightPct,
+      indirect: {
+        enabled: indEnabled,
+        coLevels: normalizeCoLevelsArray(rawInd.coLevels),
+        surveyRows,
+      },
+      secondaryCo: {
+        enabled: Boolean(rawSec.enabled),
+        label: String(rawSec.label || 'Internal Exam').trim() || 'Internal Exam',
+        coLevels: normalizeCoLevelsArray(rawSec.coLevels),
+        weightPct: secWeightPct,
+      },
+      poMatrix: normalizePoMatrix(src.poMatrix),
+    };
+  }
+
+  function parseCsvRowsSimple(text) {
+    return String(text || '')
+      .split(/\r?\n/)
+      .map(line => {
+        const out = [];
+        let cur = '';
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') {
+            if (inQuotes && line[i + 1] === '"') {
+              cur += '"';
+              i++;
+            } else {
+              inQuotes = !inQuotes;
+            }
+          } else if (ch === ',' && !inQuotes) {
+            out.push(cur.trim());
+            cur = '';
+          } else {
+            cur += ch;
+          }
+        }
+        out.push(cur.trim());
+        return out;
+      })
+      .filter(cols => cols.some(c => c !== ''));
+  }
+
+  function parseIndirectSurveyCsv(csvText) {
+    const rows = parseCsvRowsSimple(csvText);
+    if (rows.length === 0) return { surveyRows: [], coLevels: [null, null, null, null, null] };
+
+    const hdr = rows[0].map(h => h.toLowerCase());
+    const hasHeader = hdr.some(h => /roll|enrol|name|email|co1|q1|rating/.test(h));
+    const dataRows = hasHeader ? rows.slice(1) : rows;
+
+    let rollIdx = hdr.findIndex(h => /enrol|roll/.test(h));
+    let nameIdx = hdr.findIndex(h => /name/.test(h) && !/user/.test(h));
+    let emailIdx = hdr.findIndex(h => /email|mail/.test(h));
+    const qIndices = [];
+    for (let qi = 1; qi <= 5; qi++) {
+      const idx = hdr.findIndex(h => new RegExp(`(^|[^a-z0-9])(co|q)\\s*${qi}([^a-z0-9]|$)`, 'i').test(h));
+      if (idx !== -1) qIndices.push(idx);
+    }
+
+    const surveyRows = [];
+    const sums = [0, 0, 0, 0, 0];
+    const counts = [0, 0, 0, 0, 0];
+
+    dataRows.forEach(cols => {
+      let qVals = [];
+      if (qIndices.length === 5) {
+        qVals = qIndices.map(ci => Number(cols[ci]));
+      } else {
+        const numericTail = [];
+        for (let c = cols.length - 1; c >= 0 && numericTail.length < 5; c--) {
+          const n = Number(cols[c]);
+          if (cols[c] !== '' && Number.isFinite(n) && n >= 0 && n <= 3) {
+            numericTail.unshift(n);
+          }
+        }
+        qVals = numericTail.length === 5 ? numericTail : [NaN, NaN, NaN, NaN, NaN];
+      }
+      const cleanQ = [0, 1, 2, 3, 4].map(i => {
+        const n = qVals[i];
+        if (!Number.isFinite(n) || n < 0 || n > 3) return null;
+        sums[i] += n;
+        counts[i]++;
+        return n;
+      });
+      if (cleanQ.every(v => v === null)) return;
+      const roll = rollIdx >= 0 ? String(cols[rollIdx] || '').trim().toUpperCase() : String(cols[0] || '').trim().toUpperCase();
+      const name = nameIdx >= 0 ? String(cols[nameIdx] || '').trim() : '';
+      const email = emailIdx >= 0 ? String(cols[emailIdx] || '').trim() : '';
+      surveyRows.push({ roll, name, email, q: cleanQ });
+    });
+
+    const coLevels = [0, 1, 2, 3, 4].map(i => (counts[i] > 0 ? sums[i] / counts[i] : null));
+    return { surveyRows, coLevels };
+  }
+
+  function parseSecondaryCoCsv(csvText) {
+    const rows = parseCsvRowsSimple(csvText);
+    const levels = [null, null, null, null, null];
+    if (rows.length === 0) return levels;
+
+    const hdr = rows[0].map(h => h.toLowerCase());
+    const coColIndices = [1, 2, 3, 4, 5].map(i =>
+      hdr.findIndex(h => new RegExp(`^co${i}(\\s*at)?$`, 'i').test(h))
+    );
+    if (coColIndices.every(i => i >= 0)) {
+      const sums = [0, 0, 0, 0, 0];
+      const cnts = [0, 0, 0, 0, 0];
+      rows.slice(1).forEach(cols => {
+        if (/class\s*average/i.test(cols.join(' '))) return;
+        coColIndices.forEach((ci, idx) => {
+          const n = Number(cols[ci]);
+          if (cols[ci] !== '' && Number.isFinite(n) && n >= 0 && n <= 3) {
+            sums[idx] += n;
+            cnts[idx]++;
+          }
+        });
+      });
+      return [0, 1, 2, 3, 4].map(i => (cnts[i] > 0 ? sums[i] / cnts[i] : null));
+    }
+
+    rows.forEach(cols => {
+      const m = /^CO([1-5])$/i.exec(cols[0] || '');
+      if (m) {
+        const coIdx = parseInt(m[1], 10) - 1;
+        const meanCol = hdr.findIndex(h => /mean|final|at|level/.test(h));
+        const val = meanCol >= 0 ? Number(cols[meanCol]) : cols.slice(1).map(Number).find(v => Number.isFinite(v) && v >= 0 && v <= 3);
+        if (Number.isFinite(val)) levels[coIdx] = Math.max(0, Math.min(3, val));
+      }
+    });
+    return levels;
   }
 
   function loadSavedCoConfig() {
@@ -72,9 +272,9 @@
     stagedFiles: [], // array of File objects
     stagedObjectUrls: [],
     processedSheets: [], // array of sheet results
-    activeFilter: 'ALL', // 'ALL' | 'OK' | 'CHECK' | 'RESCAN'
+    activeFilter: 'ALL', // 'ALL' | 'VERIFIED' | 'ALRIGHT' | 'CHECK' | 'RESCAN'
     searchQuery: '',
-    sortBy: 'id', // 'id' | 'roll' | 'marks' | 'status'
+    sortBy: 'roll', // 'roll' | 'id' | 'marks' | 'status'
     sortDir: 'asc',
     currentInspectIndex: -1,
     isProcessing: false,
@@ -246,6 +446,83 @@
     };
   }
 
+  function compareSheetsByEnrolment(a, b) {
+    const ra = String((a && a.final_enrolment) || '').trim().toUpperCase();
+    const rb = String((b && b.final_enrolment) || '').trim().toUpperCase();
+    const aEmpty = !ra || ra === 'UNKNOWN' || ra === 'NONE';
+    const bEmpty = !rb || rb === 'UNKNOWN' || rb === 'NONE';
+    if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+    if (!aEmpty && ra !== rb) {
+      const cmp = ra.localeCompare(rb, undefined, { numeric: true, sensitivity: 'base' });
+      if (cmp !== 0) return cmp;
+    }
+    return (Number(a && a.id) || 0) - (Number(b && b.id) || 0);
+  }
+
+  function sortSheetsByEnrolmentAsc(sheets) {
+    return [...(sheets || [])].sort(compareSheetsByEnrolment);
+  }
+
+  function buildOtherRollsMap(sheets) {
+    const counts = new Map();
+    (sheets || []).forEach(s => {
+      const r = String((s && s.final_enrolment) || '').trim().toUpperCase();
+      if (r && r !== 'UNKNOWN' && r !== 'NONE') {
+        counts.set(r, (counts.get(r) || 0) + 1);
+      }
+    });
+    return counts;
+  }
+
+  function getSheetDisplayStatus(sheet, opts = {}) {
+    if (!sheet || sheet.rescan_recommended) return 'RESCAN';
+    const isConfirmed = Boolean(sheet.is_confirmed);
+    if (sheet.needs_review && !isConfirmed) return 'CHECK';
+
+    const rosterDetails = opts.rosterDetails || (typeof state !== 'undefined' && state.rosterDetails) || {};
+    const rosterList = opts.rosterList || (typeof state !== 'undefined' && state.rosterList) || [];
+    const declaredSubjectCode = opts.declaredSubjectCode !== undefined
+      ? opts.declaredSubjectCode
+      : ((typeof state !== 'undefined' && state.subjectCodeDeclared) || '');
+    const roll = String(sheet.final_enrolment || '').trim().toUpperCase();
+    let otherRolls = Array.isArray(opts.otherRolls) ? opts.otherRolls : null;
+    if (!otherRolls && opts.rollCounts instanceof Map && roll) {
+      otherRolls = (opts.rollCounts.get(roll) || 0) > 1 ? [roll] : [];
+    }
+    if (!otherRolls) otherRolls = [];
+
+    const rInfo = (roll && rosterDetails[roll]) ? rosterDetails[roll] : {};
+    const studentName = (sheet.student_name || rInfo.name || '').trim();
+    const sheetSubjectCode = sheet.subject_code ? (sheet.subject_code.matched_code || sheet.subject_code.value || '') : '';
+    const qVals = [1, 2, 3, 4, 5].map(n => sheet[`q${n}`]);
+
+    const health = evaluateInspectorSheetHealth({
+      roll,
+      studentName,
+      qRawValues: qVals,
+      totalRaw: sheet.final_total_marks,
+      otherRolls,
+      rosterList,
+      declaredSubjectCode,
+      sheetSubjectCode,
+      rescanRecommended: false,
+      isConfirmed,
+      maxPerQ: opts.maxPerQ || 14,
+    });
+    if (!health.isOk) return 'CHECK';
+
+    const reasons = Array.isArray(sheet.review_reasons) ? sheet.review_reasons : [];
+    if (reasons.some(r => {
+      const u = String(r || '').toUpperCase();
+      return u === 'DUPLICATE_ENROLMENT' || u === 'READ_NOT_IN_ROSTER' || u === 'OUT_OF_RANGE' || u === 'MARKS_SUM_MISMATCH';
+    })) {
+      return 'CHECK';
+    }
+
+    const isUserVerified = sheet.verified_by_user === true || (sheet.verified_by_user === undefined && isConfirmed);
+    return isUserVerified ? 'VERIFIED' : 'ALRIGHT';
+  }
+
   function buildResultsCSV(sheets, declaredSubjectCode, rosterDetails) {
     const headers = [
       'subject_code',
@@ -269,7 +546,8 @@
       return str;
     };
 
-    const rows = (sheets || []).map(s => {
+    const sortedSheets = sortSheetsByEnrolmentAsc(sheets);
+    const rows = sortedSheets.map(s => {
       const subjectCode = declaredSubjectCode || (s.subject_code ? (s.subject_code.matched_code || s.subject_code.value || '') : '');
       const enrolmentNo = s.final_enrolment || '';
       const rollKey = String(enrolmentNo).trim().toUpperCase();
@@ -334,7 +612,8 @@
       };
     });
 
-    const studentRows = (sheets || []).map(s => {
+    const sortedSheets = sortSheetsByEnrolmentAsc(sheets);
+    const studentRows = sortedSheets.map(s => {
       const roll = String(s.final_enrolment || '').trim().toUpperCase();
       const rInfo = (roll && detailsMap[roll]) ? detailsMap[roll] : {};
       const name = (s.student_name || rInfo.name || '').trim();
@@ -384,7 +663,83 @@
       }
     });
 
-    return { maxMarks, l3Pct, l2Pct, questions, coStats, studentRows };
+    const directWeightPct = cfg.indirect.enabled ? cfg.directWeightPct : 100;
+    const indirectWeightPct = cfg.indirect.enabled ? (100 - directWeightPct) : 0;
+    const secWeightPct = cfg.secondaryCo.enabled ? cfg.secondaryCo.weightPct : 0;
+
+    const coConsolidated = coStats.map((st, idx) => {
+      const directAt = st.meanAt;
+      const secondaryAt = cfg.secondaryCo.enabled ? cfg.secondaryCo.coLevels[idx] : null;
+      let blendedDirectAt = directAt;
+      if (directAt !== null && secondaryAt !== null && cfg.secondaryCo.enabled) {
+        blendedDirectAt = (directAt * (100 - secWeightPct) + secondaryAt * secWeightPct) / 100;
+      } else if (directAt === null && secondaryAt !== null && cfg.secondaryCo.enabled) {
+        blendedDirectAt = secondaryAt;
+      }
+      const indirectAt = cfg.indirect.enabled ? cfg.indirect.coLevels[idx] : null;
+      let finalAt = blendedDirectAt;
+      if (blendedDirectAt !== null && indirectAt !== null && cfg.indirect.enabled) {
+        finalAt = (blendedDirectAt * directWeightPct + indirectAt * indirectWeightPct) / 100;
+      }
+      return {
+        co: st.co,
+        directAt,
+        secondaryAt,
+        blendedDirectAt,
+        indirectAt,
+        finalAt,
+      };
+    });
+
+    const activeFinals = coConsolidated.filter(r => r.finalAt !== null);
+    const overallCourseAt = activeFinals.length > 0
+      ? activeFinals.reduce((acc, r) => acc + r.finalAt, 0) / activeFinals.length
+      : null;
+
+    const activeDirects = coStats.filter(cs => cs.meanAt !== null);
+    const directCourseAt = activeDirects.length > 0
+      ? activeDirects.reduce((acc, cs) => acc + cs.meanAt, 0) / activeDirects.length
+      : null;
+
+    const poAttainment = PO_KEYS.map(poKey => {
+      const mappedVals = [];
+      for (let i = 0; i < 5; i++) {
+        const val = cfg.poMatrix[`CO${i + 1}`][poKey];
+        if (val === 1 || val === 2 || val === 3) {
+          mappedVals.push(val);
+        }
+      }
+      const avgMapping = mappedVals.length > 0
+        ? mappedVals.reduce((a, b) => a + b, 0) / mappedVals.length
+        : null;
+      const attainment = (avgMapping !== null && overallCourseAt !== null)
+        ? (avgMapping / 3.0) * overallCourseAt
+        : null;
+      return {
+        key: poKey,
+        mappedCount: mappedVals.length,
+        avgMapping,
+        attainment,
+      };
+    });
+
+    return {
+      maxMarks,
+      l3Pct,
+      l2Pct,
+      questions,
+      coStats,
+      studentRows,
+      directWeightPct,
+      indirectWeightPct,
+      secondaryCo: cfg.secondaryCo,
+      indirect: cfg.indirect,
+      poMatrix: cfg.poMatrix,
+      coConsolidated,
+      directCourseAt,
+      overallCourseAt,
+      poAttainment,
+    };
   }
 
   function escapeXml(str) {
@@ -658,6 +1013,9 @@
     const subjLabel = declaredSubjectCode || 'ALL';
     const examLabel = examName || 'Exam Batch';
     const metaSubtitle = `Subject: ${subjLabel} | Thresholds: L3 > ${coData.l3Pct}%, L2 >= ${coData.l2Pct}%`;
+    const nStudents = coData.studentRows.length;
+    const dataStartRow = 4;
+    const dataEndRow = dataStartRow + nStudents - 1;
 
     // Sheet 1: Detailed CO Attainment
     const hdr1 = ['Enrolment No', 'Student Name', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Total'];
@@ -689,6 +1047,20 @@
       });
       rows1.push(r);
     });
+    if (nStudents > 0) {
+      const avgRow1 = [
+        { v: 'Class Average', s: 1 },
+        { v: '', s: 1 },
+      ];
+      for (let colIdx = 2; colIdx < hdr1.length; colIdx++) {
+        const colLtr = colIndexToLetters(colIdx);
+        avgRow1.push({
+          f: `IFERROR(AVERAGE(${colLtr}${dataStartRow}:${colLtr}${dataEndRow}),"")`,
+          s: 3,
+        });
+      }
+      rows1.push(avgRow1);
+    }
     const cols1 = [17, 24, 7, 7, 7, 7, 7, 9];
     for (let i = 0; i < 5; i++) cols1.push(9, 8, 9, 9);
 
@@ -699,7 +1071,6 @@
       [{ v: metaSubtitle, s: 0 }],
       hdr2.map(h => ({ v: h, s: 1 })),
     ];
-    const dataStartRow = 4;
     coData.studentRows.forEach(st => {
       rows2.push([
         st.name,
@@ -712,7 +1083,7 @@
         st.coCells[4].at,
       ]);
     });
-    const dataEndRow = dataStartRow + coData.studentRows.length - 1;
+    const avgSummaryRowNum = dataStartRow + Math.max(0, nStudents);
     const avgRow = [
       { v: 'Class Average', s: 1 },
       { v: '', s: 1 },
@@ -720,8 +1091,8 @@
     ];
     coData.coStats.forEach((cs, idx) => {
       const colLtr = colIndexToLetters(3 + idx);
-      const cached = cs.meanAt === null ? 0 : Number(cs.meanAt.toFixed(2));
-      if (coData.studentRows.length > 0) {
+      const cached = cs.meanAt === null ? 0 : Number(cs.meanAt.toFixed(4));
+      if (nStudents > 0) {
         avgRow.push({
           f: `IFERROR(AVERAGE(${colLtr}${dataStartRow}:${colLtr}${dataEndRow}),"")`,
           v: cs.meanAt === null ? null : cached,
@@ -734,24 +1105,143 @@
     rows2.push(avgRow);
     const cols2 = [24, 17, 28, 10, 10, 10, 10, 10];
 
-    return buildXlsxFromSheets([
+    // Sheet 3: CO-PO & PSO Attainment (Section A + Section B)
+    const secLabel = coData.secondaryCo.enabled ? coData.secondaryCo.label : 'Internal Exam';
+    const secW = coData.secondaryCo.enabled ? coData.secondaryCo.weightPct : 0;
+    const rows3 = [
+      [{ v: `${examLabel} — CO-PO & PSO Attainment`, s: 4 }],
+      [{ v: `${metaSubtitle} | Blend: ${coData.directWeightPct}% Direct / ${coData.indirectWeightPct}% Indirect`, s: 0 }],
+      [{ v: 'Section A: Course Outcome Consolidation', s: 1 }],
+      ['CO', 'Direct AT', `${secLabel} AT`, 'Internal Wt %', 'Blended Direct AT', 'Indirect AT', 'Direct Wt %', 'Final CO AT'].map(h => ({ v: h, s: 1 })),
+    ];
+
+    coData.coConsolidated.forEach((cr, idx) => {
+      const rNum = 5 + idx; // rows 5..9
+      const sumCol = colIndexToLetters(3 + idx);
+      const directCell = nStudents > 0
+        ? { f: `IFERROR('Summary CO Attainment'!${sumCol}${avgSummaryRowNum},"")`, v: cr.directAt === null ? undefined : Number(cr.directAt.toFixed(4)), s: 2 }
+        : (cr.directAt === null ? null : { v: Number(cr.directAt.toFixed(4)), s: 2 });
+      const blendedCell = {
+        f: `IFERROR(IF(C${rNum}<>"",(B${rNum}*(100-D${rNum})+C${rNum}*D${rNum})/100,B${rNum}),"")`,
+        v: cr.blendedDirectAt === null ? undefined : Number(cr.blendedDirectAt.toFixed(4)),
+        s: 2,
+      };
+      const finalCell = {
+        f: `IFERROR(IF(F${rNum}<>"",(E${rNum}*G${rNum}+F${rNum}*(100-G${rNum}))/100,E${rNum}),"")`,
+        v: cr.finalAt === null ? undefined : Number(cr.finalAt.toFixed(4)),
+        s: 2,
+      };
+      rows3.push([
+        cr.co,
+        directCell,
+        cr.secondaryAt === null ? null : Number(cr.secondaryAt.toFixed(4)),
+        secW,
+        blendedCell,
+        cr.indirectAt === null ? null : Number(cr.indirectAt.toFixed(4)),
+        coData.directWeightPct,
+        finalCell,
+      ]);
+    });
+
+    // Row 10: Overall Course Attainment (exact unrounded cell H10)
+    rows3.push([
+      { v: 'Overall Course Attainment', s: 1 },
+      { v: '', s: 1 },
+      { v: '', s: 1 },
+      { v: '', s: 1 },
+      { v: '', s: 1 },
+      { v: '', s: 1 },
+      { v: '', s: 1 },
+      {
+        f: 'IFERROR(AVERAGE(H5:H9),"")',
+        v: coData.overallCourseAt === null ? undefined : Number(coData.overallCourseAt.toFixed(4)),
+        s: 3,
+      },
+    ]);
+    rows3.push([]); // Row 11 separator
+    rows3.push([{ v: 'Section B: CO-PO & PSO Correlation Matrix & Attainment', s: 1 }]); // Row 12
+    rows3.push(['CO', ...PO_KEYS].map(h => ({ v: h, s: 1 }))); // Row 13
+
+    for (let i = 1; i <= 5; i++) {
+      const coKey = `CO${i}`;
+      const row = [{ v: coKey, s: 1 }];
+      PO_KEYS.forEach(poKey => {
+        const val = coData.poMatrix[coKey][poKey];
+        row.push(val === 1 || val === 2 || val === 3 ? val : null);
+      });
+      rows3.push(row); // Rows 14..18
+    }
+
+    // Row 19: Average Mapping
+    const avgMapRow = [{ v: 'Average Mapping', s: 1 }];
+    coData.poAttainment.forEach((po, idx) => {
+      const colLtr = colIndexToLetters(1 + idx);
+      avgMapRow.push({
+        f: `IFERROR(AVERAGE(${colLtr}14:${colLtr}18),"")`,
+        v: po.avgMapping === null ? undefined : Number(po.avgMapping.toFixed(4)),
+        s: 3,
+      });
+    });
+    rows3.push(avgMapRow);
+
+    // Row 20: PO / PSO Attainment = (Average Mapping * Overall Course Attainment H10) / 3
+    const poAtRow = [{ v: 'PO / PSO Attainment', s: 1 }];
+    coData.poAttainment.forEach((po, idx) => {
+      const colLtr = colIndexToLetters(1 + idx);
+      poAtRow.push({
+        f: `IFERROR((${colLtr}19*$H$10)/3,"")`,
+        v: po.attainment === null ? undefined : Number(po.attainment.toFixed(4)),
+        s: 3,
+      });
+    });
+    rows3.push(poAtRow);
+
+    const cols3 = [22, 11, 13, 12, 16, 12, 12, 14, 7, 7, 7, 7, 7, 7, 7, 7];
+    const sheetsOut = [
       { name: 'Detailed CO Attainment', rows: rows1, cols: cols1 },
       { name: 'Summary CO Attainment', rows: rows2, cols: cols2 },
-    ]);
+      { name: 'CO-PO & PSO Attainment', rows: rows3, cols: cols3 },
+    ];
+
+    // Optional Sheet 4: Indirect Survey responses
+    const sRows = (coData.indirect && Array.isArray(coData.indirect.surveyRows)) ? coData.indirect.surveyRows : [];
+    if (sRows.length > 0) {
+      const hdr4 = ['Student Name', 'Enrolment No', 'Email', 'CO1 Survey', 'CO2 Survey', 'CO3 Survey', 'CO4 Survey', 'CO5 Survey'];
+      const rows4 = [
+        [{ v: `${examLabel} — Indirect CO Survey Responses`, s: 4 }],
+        [{ v: `Subject: ${subjLabel} | Responses: ${sRows.length}`, s: 0 }],
+        hdr4.map(h => ({ v: h, s: 1 })),
+      ];
+      sRows.forEach(sr => {
+        rows4.push([sr.name || '', sr.roll || '', sr.email || '', sr.q[0], sr.q[1], sr.q[2], sr.q[3], sr.q[4]]);
+      });
+      const sEnd = 4 + sRows.length - 1;
+      const sAvg = [{ v: 'Class Average', s: 1 }, { v: '', s: 1 }, { v: '', s: 1 }];
+      for (let i = 0; i < 5; i++) {
+        const colLtr = colIndexToLetters(3 + i);
+        sAvg.push({ f: `IFERROR(AVERAGE(${colLtr}4:${colLtr}${sEnd}),"")`, s: 3 });
+      }
+      rows4.push(sAvg);
+      sheetsOut.push({ name: 'Indirect Survey', rows: rows4, cols: [24, 17, 28, 12, 12, 12, 12, 12] });
+    }
+
+    return buildXlsxFromSheets(sheetsOut);
   }
 
   function buildMarksWorkbookXlsx(sheets, declaredSubjectCode, rosterDetails, examName) {
     const subjLabel = declaredSubjectCode || 'ALL';
     const examLabel = examName || 'Exam Batch';
     const detailsMap = rosterDetails || {};
+    const sortedSheets = sortSheetsByEnrolmentAsc(sheets);
+    const rollCounts = buildOtherRollsMap(sortedSheets);
     const hdr = ['Roll No', 'Student Name', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Total', 'Sum Status', 'Status'];
     const rows = [
       [{ v: `${examLabel} — Marks Register`, s: 4 }],
-      [{ v: `Subject: ${subjLabel} | Sheets: ${(sheets || []).length}`, s: 0 }],
+      [{ v: `Subject: ${subjLabel} | Sheets: ${sortedSheets.length}`, s: 0 }],
       hdr.map(h => ({ v: h, s: 1 })),
     ];
 
-    (sheets || []).forEach(s => {
+    sortedSheets.forEach(s => {
       const roll = String(s.final_enrolment || '').trim().toUpperCase();
       const rInfo = (roll && detailsMap[roll]) ? detailsMap[roll] : {};
       const name = (s.student_name || rInfo.name || '').trim();
@@ -766,9 +1256,11 @@
         else if (Math.abs(rounded - totNum) < 0.01) sumStatus = 'AGREE (.5)';
         else sumStatus = `MISMATCH (Sum=${qSum})`;
       }
-      const statusLabel = s.rescan_recommended
-        ? 'RESCAN'
-        : ((s.needs_review && !s.is_confirmed) ? 'CHECK' : 'VERIFIED');
+      const statusLabel = getSheetDisplayStatus(s, {
+        rosterDetails: detailsMap,
+        declaredSubjectCode,
+        rollCounts,
+      });
       rows.push([
         roll,
         name,
@@ -836,6 +1328,32 @@
         st.coCells[4].at,
       ].map(csvCell).join(','));
     });
+    if (coData.indirect.enabled || coData.secondaryCo.enabled || coData.poAttainment.some(p => p.mappedCount > 0)) {
+      lines.push('');
+      lines.push(['CO', 'Direct AT', 'Blended Direct AT', 'Indirect AT', 'Final CO AT'].map(csvCell).join(','));
+      coData.coConsolidated.forEach(cr => {
+        lines.push([
+          cr.co,
+          cr.directAt !== null ? cr.directAt.toFixed(4) : '',
+          cr.blendedDirectAt !== null ? cr.blendedDirectAt.toFixed(4) : '',
+          cr.indirectAt !== null ? cr.indirectAt.toFixed(4) : '',
+          cr.finalAt !== null ? cr.finalAt.toFixed(4) : '',
+        ].map(csvCell).join(','));
+      });
+      lines.push(['Overall Course Attainment', '', '', '', coData.overallCourseAt !== null ? coData.overallCourseAt.toFixed(4) : ''].map(csvCell).join(','));
+      const mappedPos = coData.poAttainment.filter(p => p.mappedCount > 0);
+      if (mappedPos.length > 0) {
+        lines.push('');
+        lines.push(['Outcome', 'Avg Mapping', 'Attainment'].map(csvCell).join(','));
+        mappedPos.forEach(po => {
+          lines.push([
+            po.key,
+            po.avgMapping !== null ? po.avgMapping.toFixed(4) : '',
+            po.attainment !== null ? po.attainment.toFixed(4) : '',
+          ].map(csvCell).join(','));
+        });
+      }
+    }
     return lines.join('\r\n');
   }
 
@@ -1021,13 +1539,19 @@
       ],
     };
 
-    const allRows = (sheets || []).map((s, idx) => {
+    const sortedSheets = sortSheetsByEnrolmentAsc(sheets);
+    const rollCounts = buildOtherRollsMap(sortedSheets);
+    const allRows = sortedSheets.map((s, idx) => {
       const roll = String(s.final_enrolment || '-').trim().toUpperCase();
       const rInfo = (roll && detailsMap[roll]) ? detailsMap[roll] : {};
       const name = (s.student_name || rInfo.name || '-').trim() || '-';
       const qStrs = [1, 2, 3, 4, 5].map(n => (s[`q${n}`] !== undefined && s[`q${n}`] !== null && s[`q${n}`] !== '') ? String(s[`q${n}`]) : '-');
       const tot = (s.final_total_marks !== undefined && s.final_total_marks !== null && s.final_total_marks !== '') ? String(s.final_total_marks) : '-';
-      const stLabel = s.rescan_recommended ? 'RESCAN' : ((s.needs_review && !s.is_confirmed) ? 'CHECK' : 'VERIFIED');
+      const stLabel = getSheetDisplayStatus(s, {
+        rosterDetails: detailsMap,
+        declaredSubjectCode,
+        rollCounts,
+      });
       return {
         size: 8.4,
         step: 14.5,
@@ -1134,21 +1658,44 @@
       ],
     }));
 
+    const mappedPos = coData.poAttainment.filter(p => p.mappedCount > 0);
+    const poSummaryLines = mappedPos.length > 0
+      ? [
+          { text: '', size: 8, step: 8 },
+          {
+            text: `PO / PSO Attainment (Overall Course AT: ${coData.overallCourseAt !== null ? coData.overallCourseAt.toFixed(2) : '--'})`,
+            bold: true,
+            size: 9.6,
+            step: 15,
+          },
+          {
+            size: 8.2,
+            step: 13,
+            cells: mappedPos.slice(0, 8).map((po, idx) => ({
+              text: `${po.key}: ${po.attainment !== null ? po.attainment.toFixed(2) : '-'}`,
+              x: 36 + idx * 66,
+            })),
+          },
+        ]
+      : [];
+
+    const firstStudentSlice = mappedPos.length > 0 ? 28 : 32;
     const pages = [{
       title: `${examLabel} - Course Outcome (CO) Attainment Report`,
-      subtitle: `Subject: ${subjLabel} | Overall Class AT: ${overallMean}/3.0 | L3 > ${coData.l3Pct}% | L2 >= ${coData.l2Pct}%`,
+      subtitle: `Subject: ${subjLabel} | Overall Class AT: ${coData.overallCourseAt !== null ? coData.overallCourseAt.toFixed(2) : overallMean}/3.0 | L3 > ${coData.l3Pct}% | L2 >= ${coData.l2Pct}%`,
       lines: [
         { text: 'Class CO Attainment Summary', bold: true, size: 10.2, step: 16 },
         coHdrRow,
         ...coRows,
+        ...poSummaryLines,
         { text: '', size: 8, step: 10 },
         { text: 'Student CO Attainment Breakdown', bold: true, size: 10.2, step: 16 },
         stHdrRow,
-        ...stRows.slice(0, 32),
+        ...stRows.slice(0, firstStudentSlice),
       ],
     }];
 
-    for (let i = 32; i < stRows.length; i += 44) {
+    for (let i = firstStudentSlice; i < stRows.length; i += 44) {
       pages.push({
         title: `${examLabel} - Student CO Breakdown (cont.)`,
         subtitle: `Subject: ${subjLabel}`,
@@ -1327,8 +1874,14 @@
       computeCoAttainment,
       buildCOWorkbookXlsx,
       normalizeCoConfig,
+      parseIndirectSurveyCsv,
+      parseSecondaryCoCsv,
+      PO_KEYS,
       sanitizeAndValidateQMark,
       evaluateInspectorSheetHealth,
+      getSheetDisplayStatus,
+      compareSheetsByEnrolment,
+      sortSheetsByEnrolmentAsc,
       ReasonMapper,
       summarizeSheetReasons,
     };
@@ -1403,13 +1956,15 @@
     revRosterCountPill: document.getElementById('revRosterCountPill'),
     alertContainer: document.getElementById('alertContainer'),
     countTotal: document.getElementById('countTotal'),
-    countOk: document.getElementById('countOk'),
+    countVerified: document.getElementById('countVerified'),
+    countAlright: document.getElementById('countAlright'),
     countCheck: document.getElementById('countCheck'),
     countRescan: document.getElementById('countRescan'),
     chipAllCount: document.getElementById('chipAllCount'),
+    chipVerifiedCount: document.getElementById('chipVerifiedCount'),
+    chipAlrightCount: document.getElementById('chipAlrightCount'),
     chipCheckCount: document.getElementById('chipCheckCount'),
     chipRescanCount: document.getElementById('chipRescanCount'),
-    chipOkCount: document.getElementById('chipOkCount'),
     inputSearchRoll: document.getElementById('inputSearchRoll'),
     tableShowingCount: document.getElementById('tableShowingCount'),
     reviewTableBody: document.getElementById('reviewTableBody'),
@@ -1430,6 +1985,7 @@
     btnExportCoPdf: document.getElementById('btnExportCoPdf'),
     coAttainmentCard: document.getElementById('coAttainmentCard'),
     coCardGrid: document.getElementById('coCardGrid'),
+    coPoSummaryStrip: document.getElementById('coPoSummaryStrip'),
     coOverallLevelBadge: document.getElementById('coOverallLevelBadge'),
     coSubtitleSummary: document.getElementById('coSubtitleSummary'),
     btnCoCardSettings: document.getElementById('btnCoCardSettings'),
@@ -1454,6 +2010,26 @@
     modalCoL3Pct: document.getElementById('modalCoL3Pct'),
     modalCoL2Pct: document.getElementById('modalCoL2Pct'),
     coModalQuestionsGrid: document.getElementById('coModalQuestionsGrid'),
+    coTabQuestions: document.getElementById('coTabQuestions'),
+    coTabMatrix: document.getElementById('coTabMatrix'),
+    coTabIndirect: document.getElementById('coTabIndirect'),
+    poMatrixHead: document.getElementById('poMatrixHead'),
+    poMatrixBody: document.getElementById('poMatrixBody'),
+    modalOverallCourseAtBadge: document.getElementById('modalOverallCourseAtBadge'),
+    btnClearPoMatrix: document.getElementById('btnClearPoMatrix'),
+    chkEnableIndirect: document.getElementById('chkEnableIndirect'),
+    btnUploadIndirectCsv: document.getElementById('btnUploadIndirectCsv'),
+    inputIndirectCsvFile: document.getElementById('inputIndirectCsvFile'),
+    modalDirectWeightPct: document.getElementById('modalDirectWeightPct'),
+    modalIndirectWeightLabel: document.getElementById('modalIndirectWeightLabel'),
+    modalSurveyRowsStatus: document.getElementById('modalSurveyRowsStatus'),
+    modalIndirectCoGrid: document.getElementById('modalIndirectCoGrid'),
+    chkEnableSecondaryCo: document.getElementById('chkEnableSecondaryCo'),
+    btnUploadSecondaryCoCsv: document.getElementById('btnUploadSecondaryCoCsv'),
+    inputSecondaryCoCsvFile: document.getElementById('inputSecondaryCoCsvFile'),
+    modalSecondaryLabel: document.getElementById('modalSecondaryLabel'),
+    modalSecondaryWeightPct: document.getElementById('modalSecondaryWeightPct'),
+    modalSecondaryCoGrid: document.getElementById('modalSecondaryCoGrid'),
 
     // Export Confirmation Modal
     exportConfirmModal: document.getElementById('exportConfirmModal'),
@@ -1597,8 +2173,25 @@
       .replace(/"/g, '&quot;');
   }
 
-  async function saveCurrentBatchToHistory() {
+  let saveHistoryTimer = null;
+  let historyDirty = false;
+  let historySaveInFlight = false;
+  let historyNeedsResave = false;
+
+  async function saveCurrentBatchToHistory({ refreshRecent = true, keepalive = false } = {}) {
     if (!state.processedSheets || state.processedSheets.length === 0) return;
+    if (saveHistoryTimer) {
+      clearTimeout(saveHistoryTimer);
+      saveHistoryTimer = null;
+    }
+    if (historySaveInFlight) {
+      historyDirty = true;
+      historyNeedsResave = true;
+      return;
+    }
+    historySaveInFlight = true;
+    historyDirty = false;
+    historyNeedsResave = false;
     try {
       const serializableSheets = state.processedSheets.map(s => ({
         id: s.id,
@@ -1626,6 +2219,7 @@
         rescan_recommended: Boolean(s.rescan_recommended),
         review_reasons: Array.isArray(s.review_reasons) ? s.review_reasons : [],
         is_confirmed: Boolean(s.is_confirmed),
+        verified_by_user: s.verified_by_user === undefined ? undefined : Boolean(s.verified_by_user),
         notes: s.notes || '',
       }));
 
@@ -1635,6 +2229,7 @@
           'Content-Type': 'application/json',
           'X-API-Key': state.apiKey,
         },
+        keepalive: Boolean(keepalive),
         body: JSON.stringify({
           batch_id: state.currentBatchId,
           exam_name: state.examName || 'Exam Batch',
@@ -1650,11 +2245,39 @@
         if (saved && saved.batch_id) {
           state.currentBatchId = saved.batch_id;
         }
-        loadRecentBatches();
+        if (refreshRecent && el.viewNewBatch && el.viewNewBatch.classList.contains('active')) {
+          loadRecentBatches();
+        }
       }
     } catch (err) {
       // Ignore silent background save error
+    } finally {
+      historySaveInFlight = false;
+      if (historyNeedsResave) {
+        historyNeedsResave = false;
+        scheduleSaveBatchToHistory(400);
+      }
     }
+  }
+
+  function scheduleSaveBatchToHistory(delayMs = 1500) {
+    historyDirty = true;
+    if (saveHistoryTimer) {
+      clearTimeout(saveHistoryTimer);
+    }
+    saveHistoryTimer = setTimeout(() => {
+      saveHistoryTimer = null;
+      flushPendingBatchHistorySave({ refreshRecent: false });
+    }, delayMs);
+  }
+
+  async function flushPendingBatchHistorySave({ refreshRecent = false, keepalive = false } = {}) {
+    if (saveHistoryTimer) {
+      clearTimeout(saveHistoryTimer);
+      saveHistoryTimer = null;
+    }
+    if (!historyDirty && !historyNeedsResave) return;
+    await saveCurrentBatchToHistory({ refreshRecent, keepalive });
   }
 
   async function loadRecentBatches() {
@@ -1832,7 +2455,10 @@
       state.coConfig = normalizeCoConfig(data.co_config || loadSavedCoConfig());
       syncCoInputs(state.coConfig);
       state.processedSheets = Array.isArray(data.sheets) ? data.sheets : [];
+      state.processedSheets.sort(compareSheetsByEnrolment);
       state.activeFilter = 'ALL';
+      state.sortBy = 'roll';
+      state.sortDir = 'asc';
       state.searchQuery = '';
       if (el.inputSearchRoll) el.inputSearchRoll.value = '';
       evaluateBatchLevelQuality();
@@ -2158,6 +2784,7 @@
           const fd = new FormData();
           fd.append('file', pdfFile);
           fd.append('scale', '2.0');
+          fd.append('mode', 'staged');
           const resp = await fetch(`${state.apiBaseUrl}/v2/convert-pdf`, {
             method: 'POST',
             headers: { 'X-API-Key': state.apiKey },
@@ -2170,10 +2797,20 @@
           const pdfRes = await resp.json();
           const stem = pdfFile.name.replace(/\.pdf$/i, '');
           (pdfRes.pages || []).forEach(pg => {
-            if (!pg.base64_data) return;
-            const blob = dataUrlToBlob(pg.base64_data, 'image/jpeg');
             const pgName = `${stem}_p${String(pg.page_number || 1).padStart(3, '0')}.jpg`;
-            incoming.push(new File([blob], pgName, { type: 'image/jpeg' }));
+            if (pdfRes.mode === 'staged' && pdfRes.session_id && pg.filename) {
+              incoming.push({
+                isStagedPdfPage: true,
+                name: pgName,
+                session_id: pdfRes.session_id,
+                server_filename: pg.filename,
+                image_url: pg.image_url || `/v2/pdf-sessions/${pdfRes.session_id}/${pg.filename}`,
+                _thumbObjectUrl: '',
+              });
+            } else if (pg.base64_data) {
+              const blob = dataUrlToBlob(pg.base64_data, 'image/jpeg');
+              incoming.push(new File([blob], pgName, { type: 'image/jpeg' }));
+            }
           });
           showToast(`Loaded ${pdfRes.total_pages || 0} pages from ${pdfFile.name}.`);
         } catch (err) {
@@ -2231,10 +2868,30 @@
       item.className = 'thumb-item';
 
       const img = document.createElement('img');
-      const objUrl = URL.createObjectURL(f);
-      state.stagedObjectUrls.push(objUrl);
-      img.src = objUrl;
       img.title = f.name;
+      if (f && f.isStagedPdfPage) {
+        if (f._thumbObjectUrl) {
+          img.src = f._thumbObjectUrl;
+        } else if (f.image_url) {
+          fetch(`${state.apiBaseUrl}${f.image_url}`, {
+            method: 'GET',
+            headers: { 'X-API-Key': state.apiKey },
+          })
+            .then(r => (r.ok ? r.blob() : null))
+            .then(blob => {
+              if (!blob) return;
+              const objUrl = URL.createObjectURL(blob);
+              f._thumbObjectUrl = objUrl;
+              state.stagedObjectUrls.push(objUrl);
+              img.src = objUrl;
+            })
+            .catch(() => {});
+        }
+      } else {
+        const objUrl = URL.createObjectURL(f);
+        state.stagedObjectUrls.push(objUrl);
+        img.src = objUrl;
+      }
       item.appendChild(img);
 
       if (dupSet.has(f.name.toLowerCase())) {
@@ -2387,6 +3044,7 @@
     const isUnrecognised = (item.format_id === 'UNKNOWN') || (!hasValues) || pageFlag || item.rescan_recommended;
     item.review_reasons = Array.isArray(data.review_reasons) ? [...data.review_reasons] : [];
     item.is_confirmed = false;
+    item.verified_by_user = false;
 
     if (isUnrecognised) {
       item.rescan_recommended = true;
@@ -2406,16 +3064,23 @@
 
   async function processSingleSheetItem(item, markUnrecognisedOnFail = false) {
     try {
-      const uploadFile = await prepareImageForUpload(item.file);
       const formData = new FormData();
-      formData.append('file', uploadFile);
+      let endpoint = `${state.apiBaseUrl}/v2/predict`;
+      if (item.file && item.file.isStagedPdfPage && item.file.session_id && item.file.server_filename) {
+        endpoint = `${state.apiBaseUrl}/v2/predict-staged`;
+        formData.append('session_id', item.file.session_id);
+        formData.append('filename', item.file.server_filename);
+      } else {
+        const uploadFile = await prepareImageForUpload(item.file);
+        formData.append('file', uploadFile);
+      }
       formData.append('extract_total_marks', 'true');
       formData.append('extract_question_marks', 'true');
       if (state.subjectCodeDeclared) {
         formData.append('subject_code_declared', state.subjectCodeDeclared);
       }
 
-      const resp = await fetch(`${state.apiBaseUrl}/v2/predict`, {
+      const resp = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'X-API-Key': state.apiKey || 'ep_admin_master_secret_key_deploy2'
@@ -2475,7 +3140,7 @@
       id: idx + 1,
       file: f,
       filename: f.name,
-      thumbUrl: URL.createObjectURL(f),
+      thumbUrl: (f && f.isStagedPdfPage) ? (f._thumbObjectUrl || '') : URL.createObjectURL(f),
       status: 'QUEUED', // 'QUEUED' | 'READING' | 'DONE' | 'FAILED'
       error: null,
       enrolment: null,
@@ -2487,6 +3152,7 @@
       rescan_recommended: false,
       review_reasons: [],
       is_confirmed: false,
+      verified_by_user: false,
       final_enrolment: '',
       final_total_marks: '',
       notes: ''
@@ -2499,7 +3165,10 @@
     let nextIdx = 0;
     const total = state.processedSheets.length;
     const batchStartMs = performance.now();
-    const concurrency = Math.min(2, total);
+    const hwCores = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency))
+      ? Number(navigator.hardwareConcurrency)
+      : 4;
+    const concurrency = Math.min(total, Math.max(2, Math.min(4, Math.floor(hwCores / 2))));
 
     const refreshProgress = (activeFilename) => {
       const pct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
@@ -2553,11 +3222,16 @@
     el.btnCancelProcessing.style.display = 'none';
     el.btnProceedToReview.style.display = 'inline-flex';
 
-    // Run batch-level evaluations (duplicates, roster, subject consensus)
+    // Sort processed sheets ascending by enrolment (natural order) and evaluate batch quality
+    if (!state.cancelRequested) {
+      state.processedSheets.sort(compareSheetsByEnrolment);
+      state.sortBy = 'roll';
+      state.sortDir = 'asc';
+    }
     evaluateBatchLevelQuality();
 
     // Save processed batch snapshot into SQLite history
-    await saveCurrentBatchToHistory();
+    await saveCurrentBatchToHistory({ refreshRecent: false });
 
     // Automatically transition to Review view if all completed cleanly without failures
     const anyFailed = state.processedSheets.some(s => s.status === 'FAILED');
@@ -2605,6 +3279,13 @@
   }
 
   function updateQueueItemView(item) {
+    const cardEl = document.getElementById(`queue-card-${item.id}`);
+    if (cardEl && item.thumbUrl) {
+      const thumbImg = cardEl.querySelector('.queue-thumb');
+      if (thumbImg && (!thumbImg.getAttribute('src') || thumbImg.getAttribute('src') !== item.thumbUrl)) {
+        thumbImg.src = item.thumbUrl;
+      }
+    }
     const statusContainer = document.getElementById(`queue-status-${item.id}`);
     if (!statusContainer) return;
 
@@ -2687,18 +3368,40 @@
       setReason('DUPLICATE_ENROLMENT', isDup);
       setReason('READ_NOT_IN_ROSTER', isNotInRoster);
 
+      const rInfo = (roll && state.rosterDetails[roll]) ? state.rosterDetails[roll] : {};
+      const sheetName = (sheet.student_name || rInfo.name || '').trim();
+      const sheetSubj = sheet.subject_code ? (sheet.subject_code.matched_code || sheet.subject_code.value || '') : '';
+      const health = evaluateInspectorSheetHealth({
+        roll,
+        studentName: sheetName,
+        qRawValues: [1, 2, 3, 4, 5].map(n => sheet[`q${n}`]),
+        totalRaw: sheet.final_total_marks,
+        otherRolls: isDup ? [roll] : [],
+        rosterList: state.rosterList || [],
+        declaredSubjectCode: state.subjectCodeDeclared || '',
+        sheetSubjectCode: sheetSubj,
+        rescanRecommended: false,
+        isConfirmed: Boolean(sheet.is_confirmed),
+        maxPerQ: 14,
+      });
+
+      const isUserVerified = sheet.verified_by_user === true || (sheet.verified_by_user === undefined && Boolean(sheet.is_confirmed));
+
       if (sheet.is_confirmed) {
-        // Prune stale initial OCR flags once teacher has saved, keeping only unresolved structural issues
+        // Prune stale initial OCR flags once edited/saved, keeping only unresolved structural issues
         const liveReasons = [];
         if (isDup) liveReasons.push('DUPLICATE_ENROLMENT');
         if (isNotInRoster) liveReasons.push('READ_NOT_IN_ROSTER');
         if (hasOutOfRangeQ) liveReasons.push('OUT_OF_RANGE');
         if (hasSumMismatch) liveReasons.push('MARKS_SUM_MISMATCH');
+        if (!health.isOk && liveReasons.length === 0 && health.reasons.length > 0) {
+          liveReasons.push(health.reasons[0]);
+        }
         sheet.review_reasons = liveReasons;
 
-        const hasBlocking = isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch || Boolean(sheet.rescan_recommended);
+        const hasBlocking = isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch || !health.isOk || Boolean(sheet.rescan_recommended);
         sheet.needs_review = hasBlocking;
-        sheet.verified_clean = !hasBlocking;
+        sheet.verified_clean = !hasBlocking && isUserVerified;
       } else {
         setReason('OUT_OF_RANGE', hasOutOfRangeQ);
         sheet.verified_clean = false;
@@ -2707,7 +3410,10 @@
         const tmFlags = sheet.total_marks && Array.isArray(sheet.total_marks.flags) ? sheet.total_marks.flags : [];
         const tmReview = tmFlags.includes('needs_review') ||
           sheet.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW'));
-        sheet.needs_review = eReview || aReview || tmReview || isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch;
+        sheet.needs_review = eReview || aReview || tmReview || isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch || !health.isOk;
+        if (!health.isOk && sheet.review_reasons.length === 0 && health.reasons.length > 0) {
+          sheet.review_reasons.push(health.reasons[0]);
+        }
       }
     });
 
@@ -2732,29 +3438,25 @@
   // ============================================================================
   // Review Dashboard View (View 3)
   // ============================================================================
-  function renderReviewDashboard() {
-    el.revSubjectBadge.textContent = state.subjectCodeDeclared || 'NOT SPECIFIED';
-    if (el.revExamTitle) el.revExamTitle.textContent = state.examName || 'Exam Evaluation Batch';
-    el.revExamBadge.textContent = `EXAM: ${state.examName || 'UNNAMED'}`;
-    if (el.revRosterCountPill) el.revRosterCountPill.textContent = String(state.rosterList.length || 0);
-
-    // Render Diagnostic Warning Banners
-    renderAlertBanners();
-
-    // Update 4-Card Aggregate Counters
+  function updateReviewCounterBadges() {
     const total = state.processedSheets.length;
+    const rollCounts = buildOtherRollsMap(state.processedSheets);
     let rescan = 0;
     let check = 0;
-    let ok = 0;
+    let alright = 0;
+    let verified = 0;
 
     state.processedSheets.forEach(s => {
-      if (s.rescan_recommended) rescan++;
-      else if (s.needs_review) check++;
-      else ok++;
+      const disp = getSheetDisplayStatus(s, { rollCounts });
+      if (disp === 'RESCAN') rescan++;
+      else if (disp === 'CHECK') check++;
+      else if (disp === 'VERIFIED') verified++;
+      else alright++;
     });
 
     el.countTotal.textContent = total;
-    el.countOk.textContent = ok;
+    if (el.countVerified) el.countVerified.textContent = verified;
+    if (el.countAlright) el.countAlright.textContent = alright;
     el.countCheck.textContent = check;
     el.countRescan.textContent = rescan;
 
@@ -2765,16 +3467,45 @@
       } else if (check > 0) {
         el.revStatusChip.className = 'status-chip status-chip-warn';
         el.revStatusChipText.textContent = `${check} Needs Review`;
+      } else if (alright > 0) {
+        el.revStatusChip.className = 'status-chip status-chip-alright';
+        el.revStatusChipText.textContent = verified > 0 ? `${alright} Alright • ${verified} Verified` : `${alright} Alright`;
       } else {
-        el.revStatusChip.className = 'status-chip status-chip-ready';
+        el.revStatusChip.className = 'status-chip status-chip-verified';
         el.revStatusChipText.textContent = total > 0 ? 'All Verified' : 'Ready';
       }
     }
 
     el.chipAllCount.textContent = total;
-    el.chipOkCount.textContent = ok;
+    if (el.chipVerifiedCount) el.chipVerifiedCount.textContent = verified;
+    if (el.chipAlrightCount) el.chipAlrightCount.textContent = alright;
     el.chipCheckCount.textContent = check;
     el.chipRescanCount.textContent = rescan;
+    return rollCounts;
+  }
+
+  function patchReviewRowById(sheetId) {
+    if (!el.reviewTableBody) return;
+    const sheet = state.processedSheets.find(item => item.id === sheetId);
+    if (!sheet) return;
+    const rollCounts = updateReviewCounterBadges();
+    const existingTr = el.reviewTableBody.querySelector(`tr[data-sheet-id="${sheetId}"]`);
+    if (existingTr) {
+      existingTr.replaceWith(createReviewTableRow(sheet, rollCounts));
+    }
+  }
+
+  function renderReviewDashboard() {
+    el.revSubjectBadge.textContent = state.subjectCodeDeclared || 'NOT SPECIFIED';
+    if (el.revExamTitle) el.revExamTitle.textContent = state.examName || 'Exam Evaluation Batch';
+    el.revExamBadge.textContent = `EXAM: ${state.examName || 'UNNAMED'}`;
+    if (el.revRosterCountPill) el.revRosterCountPill.textContent = String(state.rosterList.length || 0);
+
+    // Render Diagnostic Warning Banners
+    renderAlertBanners();
+
+    // Update 5-Card Aggregate Counters
+    updateReviewCounterBadges();
 
     // Render Missing Roster Box
     if (state.missingRosterRolls.length > 0) {
@@ -3158,7 +3889,7 @@
 
     if (rebuildMapBar) renderCoQuestionMapBar();
 
-    const { coStats, questions } = computeCoAttainment(state.processedSheets, state.rosterDetails, state.coConfig);
+    const { coStats, questions, coConsolidated, directCourseAt, overallCourseAt, poAttainment, indirect, secondaryCo, directWeightPct, indirectWeightPct } = computeCoAttainment(state.processedSheets, state.rosterDetails, state.coConfig);
 
     // Update MERN subtitle & overall attainment pill
     const uniqueT = new Set(questions.map(q => q.maxMarks));
@@ -3168,18 +3899,42 @@
         `Target Marks (T): <strong>${escapeHtml(tLabel)}</strong> &bull; Level 3: &gt;${state.coConfig.l3Pct}% &bull; Level 2: &ge;${state.coConfig.l2Pct}% &bull; Level 1: &lt;${state.coConfig.l2Pct}%`;
     }
 
-    const attemptedCos = coStats.filter(cs => cs.meanAt !== null);
-    const overallMean = attemptedCos.length > 0
-      ? attemptedCos.reduce((acc, cs) => acc + cs.meanAt, 0) / attemptedCos.length
-      : null;
     if (el.coOverallLevelBadge) {
-      el.coOverallLevelBadge.textContent = overallMean !== null ? `${overallMean.toFixed(2)} / 3.0` : '-- / 3.0';
+      el.coOverallLevelBadge.textContent = overallCourseAt !== null ? `${overallCourseAt.toFixed(2)} / 3.0` : '-- / 3.0';
+    }
+
+    if (el.coPoSummaryStrip) {
+      const mappedPos = (poAttainment || []).filter(p => p.mappedCount > 0 && p.attainment !== null);
+      if (indirect.enabled || secondaryCo.enabled || mappedPos.length > 0) {
+        el.coPoSummaryStrip.style.display = 'flex';
+        const parts = [];
+        if (directCourseAt !== null) {
+          parts.push(`<span class="co-po-pill">Direct AT: ${directCourseAt.toFixed(2)}</span>`);
+        }
+        if (indirect.enabled && overallCourseAt !== null) {
+          parts.push(`<span class="co-po-pill">Blended (${directWeightPct}/${indirectWeightPct}): ${overallCourseAt.toFixed(2)}</span>`);
+        } else if (secondaryCo.enabled && overallCourseAt !== null) {
+          parts.push(`<span class="co-po-pill">With ${escapeHtml(secondaryCo.label)}: ${overallCourseAt.toFixed(2)}</span>`);
+        }
+        mappedPos.slice(0, 6).forEach(po => {
+          parts.push(`<span class="co-po-pill">${escapeHtml(po.key)}: ${po.attainment.toFixed(2)}</span>`);
+        });
+        if (mappedPos.length > 6) {
+          parts.push(`<span class="text-muted">+${mappedPos.length - 6} more POs</span>`);
+        }
+        el.coPoSummaryStrip.innerHTML = parts.join('');
+      } else {
+        el.coPoSummaryStrip.style.display = 'none';
+        el.coPoSummaryStrip.innerHTML = '';
+      }
     }
 
     // Always-visible 5 CO Boxes (MERN BatchDetailPage:495-525 layout)
     if (el.coCardGrid) {
       el.coCardGrid.innerHTML = coStats.map((st, idx) => {
-        const levelStr = st.meanAt !== null ? st.meanAt.toFixed(2) : '—';
+        const cons = coConsolidated && coConsolidated[idx] ? coConsolidated[idx] : null;
+        const shownLevel = (cons && (indirect.enabled || secondaryCo.enabled) && cons.finalAt !== null) ? cons.finalAt : st.meanAt;
+        const levelStr = shownLevel !== null ? shownLevel.toFixed(2) : '—';
         const avgObStr = st.avgMarks !== null ? `${st.avgMarks.toFixed(1)} / ${st.maxMarks}` : `— / ${st.maxMarks}`;
         const avgPctStr = st.avgPct !== null ? `${st.avgPct.toFixed(1)}%` : '—';
         return `
@@ -3189,7 +3944,7 @@
               <span class="co-box-q">(${escapeHtml(st.question)})</span>
             </div>
             <div class="co-box-level">
-              ${levelStr}${st.meanAt !== null ? '<span class="co-level-denom">/ 3</span>' : ''}
+              ${levelStr}${shownLevel !== null ? '<span class="co-level-denom">/ 3</span>' : ''}
             </div>
             <div class="co-box-bottom">
               <span>Avg: ${avgObStr}</span>
@@ -3221,14 +3976,176 @@
     `).join('');
   }
 
-  // MERN CO Settings Modal logic
+  // MERN + MFCS CO Settings Modal logic (Questions / PO-PSO Matrix / Indirect & Blend)
+  let coModalDraft = null;
+
+  function switchCoModalTab(tabKey) {
+    document.querySelectorAll('.co-tab-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.cotab === tabKey);
+    });
+    if (el.coTabQuestions) el.coTabQuestions.style.display = tabKey === 'questions' ? 'block' : 'none';
+    if (el.coTabMatrix) el.coTabMatrix.style.display = tabKey === 'matrix' ? 'block' : 'none';
+    if (el.coTabIndirect) el.coTabIndirect.style.display = tabKey === 'indirect' ? 'block' : 'none';
+    if (tabKey === 'matrix') renderModalPoMatrix();
+  }
+
+  document.querySelectorAll('.co-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => switchCoModalTab(btn.dataset.cotab || 'questions'));
+  });
+
+  function readDraftFromModalInputs() {
+    if (!coModalDraft) coModalDraft = normalizeCoConfig(state.coConfig);
+    const defT = parseFloat(el.modalCoMaxMarks?.value) || 14;
+    const l3 = parseFloat(el.modalCoL3Pct?.value) || 65;
+    const l2Raw = parseFloat(el.modalCoL2Pct?.value);
+    const l2 = Number.isFinite(l2Raw) ? l2Raw : 50;
+
+    if (el.coModalQuestionsGrid) {
+      const coSelects = el.coModalQuestionsGrid.querySelectorAll('.modal-q-co');
+      const maxInputs = el.coModalQuestionsGrid.querySelectorAll('.modal-q-max');
+      const qRows = [];
+      for (let i = 0; i < 5; i++) {
+        qRows.push({
+          q: i + 1,
+          co: coSelects[i] ? coSelects[i].value : `CO${i + 1}`,
+          maxMarks: maxInputs[i] ? (parseFloat(maxInputs[i].value) || defT) : defT,
+        });
+      }
+      if (qRows.length === 5) coModalDraft.questions = qRows;
+    }
+    coModalDraft.maxMarks = defT;
+    coModalDraft.l3Pct = l3;
+    coModalDraft.l2Pct = l2;
+
+    if (el.chkEnableIndirect) coModalDraft.indirect.enabled = Boolean(el.chkEnableIndirect.checked);
+    if (el.modalDirectWeightPct) {
+      const dw = Number(el.modalDirectWeightPct.value);
+      coModalDraft.directWeightPct = Number.isFinite(dw) ? Math.max(0, Math.min(100, dw)) : (coModalDraft.indirect.enabled ? 80 : 100);
+    }
+    if (el.modalIndirectCoGrid) {
+      const indInputs = el.modalIndirectCoGrid.querySelectorAll('.modal-indirect-co-inp');
+      if (indInputs.length === 5) {
+        coModalDraft.indirect.coLevels = [0, 1, 2, 3, 4].map(i => {
+          const rawV = indInputs[i].value.trim();
+          if (rawV === '') return null;
+          const n = Number(rawV);
+          return Number.isFinite(n) ? Math.max(0, Math.min(3, n)) : null;
+        });
+      }
+    }
+
+    if (el.chkEnableSecondaryCo) coModalDraft.secondaryCo.enabled = Boolean(el.chkEnableSecondaryCo.checked);
+    if (el.modalSecondaryLabel) coModalDraft.secondaryCo.label = el.modalSecondaryLabel.value.trim() || 'Internal Exam';
+    if (el.modalSecondaryWeightPct) {
+      const sw = Number(el.modalSecondaryWeightPct.value);
+      coModalDraft.secondaryCo.weightPct = Number.isFinite(sw) ? Math.max(0, Math.min(100, sw)) : 30;
+    }
+    if (el.modalSecondaryCoGrid) {
+      const secInputs = el.modalSecondaryCoGrid.querySelectorAll('.modal-secondary-co-inp');
+      if (secInputs.length === 5) {
+        coModalDraft.secondaryCo.coLevels = [0, 1, 2, 3, 4].map(i => {
+          const rawV = secInputs[i].value.trim();
+          if (rawV === '') return null;
+          const n = Number(rawV);
+          return Number.isFinite(n) ? Math.max(0, Math.min(3, n)) : null;
+        });
+      }
+    }
+    return normalizeCoConfig(coModalDraft);
+  }
+
+  function renderModalPoMatrix() {
+    if (!el.poMatrixHead || !el.poMatrixBody) return;
+    const cfg = readDraftFromModalInputs();
+    const previewData = computeCoAttainment(state.processedSheets, state.rosterDetails, cfg);
+    if (el.modalOverallCourseAtBadge) {
+      el.modalOverallCourseAtBadge.textContent =
+        previewData.overallCourseAt !== null ? `Course AT: ${previewData.overallCourseAt.toFixed(3)}` : 'Course AT: --';
+    }
+
+    el.poMatrixHead.innerHTML = `<tr><th>CO</th>${PO_KEYS.map(k => `<th>${k}</th>`).join('')}</tr>`;
+    const bodyRows = [];
+    for (let i = 1; i <= 5; i++) {
+      const coKey = `CO${i}`;
+      const cells = PO_KEYS.map(poKey => {
+        const val = cfg.poMatrix[coKey][poKey];
+        const disp = val ? String(val) : '—';
+        const cls = val ? `lv-${val}` : '';
+        return `<td><button type="button" class="po-matrix-cell-btn ${cls}" data-co="${coKey}" data-po="${poKey}">${disp}</button></td>`;
+      }).join('');
+      bodyRows.push(`<tr><th>${coKey}</th>${cells}</tr>`);
+    }
+
+    const avgRowCells = previewData.poAttainment.map(po =>
+      `<td>${po.avgMapping !== null ? po.avgMapping.toFixed(2) : '—'}</td>`
+    ).join('');
+    const atRowCells = previewData.poAttainment.map(po =>
+      `<td>${po.attainment !== null ? po.attainment.toFixed(2) : '—'}</td>`
+    ).join('');
+    bodyRows.push(`<tr class="po-matrix-summary-row"><th>Avg Map</th>${avgRowCells}</tr>`);
+    bodyRows.push(`<tr class="po-matrix-summary-row"><th>PO AT</th>${atRowCells}</tr>`);
+
+    el.poMatrixBody.innerHTML = bodyRows.join('');
+    el.poMatrixBody.querySelectorAll('.po-matrix-cell-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const coKey = btn.dataset.co;
+        const poKey = btn.dataset.po;
+        const cur = coModalDraft.poMatrix[coKey][poKey];
+        coModalDraft.poMatrix[coKey][poKey] = cur === null ? 1 : (cur === 1 ? 2 : (cur === 2 ? 3 : null));
+        renderModalPoMatrix();
+      });
+    });
+  }
+
+  function renderModalIndirectAndSecondary(cfg) {
+    if (el.chkEnableIndirect) el.chkEnableIndirect.checked = Boolean(cfg.indirect.enabled);
+    if (el.modalDirectWeightPct) {
+      el.modalDirectWeightPct.value = cfg.indirect.enabled ? cfg.directWeightPct : 80;
+    }
+    if (el.modalIndirectWeightLabel) {
+      const dw = Number(el.modalDirectWeightPct ? el.modalDirectWeightPct.value : cfg.directWeightPct) || 80;
+      el.modalIndirectWeightLabel.textContent = `Indirect Weight: ${Math.max(0, 100 - dw)}%`;
+    }
+    if (el.modalSurveyRowsStatus) {
+      const cnt = cfg.indirect.surveyRows ? cfg.indirect.surveyRows.length : 0;
+      el.modalSurveyRowsStatus.textContent = cnt > 0 ? `Loaded ${cnt} survey response(s)` : 'No survey CSV loaded (manual inputs below)';
+    }
+    if (el.modalIndirectCoGrid) {
+      el.modalIndirectCoGrid.innerHTML = [1, 2, 3, 4, 5].map((n, idx) => {
+        const v = cfg.indirect.coLevels[idx];
+        return `
+          <div class="co-indirect-cell">
+            <span>Indirect CO${n}</span>
+            <input type="number" step="0.01" min="0" max="3" placeholder="0–3" class="form-input mono modal-indirect-co-inp" value="${v !== null ? Number(v.toFixed(3)) : ''}" />
+          </div>
+        `;
+      }).join('');
+    }
+    if (el.chkEnableSecondaryCo) el.chkEnableSecondaryCo.checked = Boolean(cfg.secondaryCo.enabled);
+    if (el.modalSecondaryLabel) el.modalSecondaryLabel.value = cfg.secondaryCo.label || 'Internal Exam';
+    if (el.modalSecondaryWeightPct) el.modalSecondaryWeightPct.value = cfg.secondaryCo.weightPct;
+    if (el.modalSecondaryCoGrid) {
+      el.modalSecondaryCoGrid.innerHTML = [1, 2, 3, 4, 5].map((n, idx) => {
+        const v = cfg.secondaryCo.coLevels[idx];
+        return `
+          <div class="co-indirect-cell">
+            <span>Internal CO${n}</span>
+            <input type="number" step="0.01" min="0" max="3" placeholder="0–3" class="form-input mono modal-secondary-co-inp" value="${v !== null ? Number(v.toFixed(3)) : ''}" />
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
   function openCoSettingsModal() {
     if (!el.coSettingsModal) return;
-    const cfg = normalizeCoConfig(state.coConfig);
-    if (el.modalCoMaxMarks) el.modalCoMaxMarks.value = cfg.maxMarks;
-    if (el.modalCoL3Pct) el.modalCoL3Pct.value = cfg.l3Pct;
-    if (el.modalCoL2Pct) el.modalCoL2Pct.value = cfg.l2Pct;
-    renderModalCoGrid(cfg.questions);
+    coModalDraft = normalizeCoConfig(state.coConfig);
+    if (el.modalCoMaxMarks) el.modalCoMaxMarks.value = coModalDraft.maxMarks;
+    if (el.modalCoL3Pct) el.modalCoL3Pct.value = coModalDraft.l3Pct;
+    if (el.modalCoL2Pct) el.modalCoL2Pct.value = coModalDraft.l2Pct;
+    renderModalCoGrid(coModalDraft.questions);
+    renderModalIndirectAndSecondary(coModalDraft);
+    switchCoModalTab('questions');
     el.coSettingsModal.style.display = 'flex';
   }
 
@@ -3278,35 +4195,66 @@
       renderModalCoGrid(defaultCoQuestions(14));
     });
   }
+  if (el.btnClearPoMatrix) {
+    el.btnClearPoMatrix.addEventListener('click', () => {
+      if (!coModalDraft) coModalDraft = normalizeCoConfig(state.coConfig);
+      coModalDraft.poMatrix = createEmptyPoMatrix();
+      renderModalPoMatrix();
+    });
+  }
+  if (el.modalDirectWeightPct) {
+    el.modalDirectWeightPct.addEventListener('input', () => {
+      const dw = Math.max(0, Math.min(100, Number(el.modalDirectWeightPct.value) || 0));
+      if (el.modalIndirectWeightLabel) el.modalIndirectWeightLabel.textContent = `Indirect Weight: ${100 - dw}%`;
+    });
+  }
+  if (el.btnUploadIndirectCsv && el.inputIndirectCsvFile) {
+    el.btnUploadIndirectCsv.addEventListener('click', () => el.inputIndirectCsvFile.click());
+    el.inputIndirectCsvFile.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        const parsed = parseIndirectSurveyCsv(evt.target.result);
+        if (!coModalDraft) coModalDraft = normalizeCoConfig(state.coConfig);
+        coModalDraft.indirect.surveyRows = parsed.surveyRows;
+        coModalDraft.indirect.coLevels = parsed.coLevels;
+        coModalDraft.indirect.enabled = true;
+        if (coModalDraft.directWeightPct === 100) coModalDraft.directWeightPct = 80;
+        renderModalIndirectAndSecondary(coModalDraft);
+        showToast(`Loaded ${parsed.surveyRows.length} indirect survey response(s).`);
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+  }
+  if (el.btnUploadSecondaryCoCsv && el.inputSecondaryCoCsvFile) {
+    el.btnUploadSecondaryCoCsv.addEventListener('click', () => el.inputSecondaryCoCsvFile.click());
+    el.inputSecondaryCoCsvFile.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        const levels = parseSecondaryCoCsv(evt.target.result);
+        if (!coModalDraft) coModalDraft = normalizeCoConfig(state.coConfig);
+        coModalDraft.secondaryCo.coLevels = levels;
+        coModalDraft.secondaryCo.enabled = true;
+        renderModalIndirectAndSecondary(coModalDraft);
+        showToast('Imported internal/secondary CO levels.');
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+  }
   if (el.btnApplyCoSettings) {
     el.btnApplyCoSettings.addEventListener('click', () => {
-      const defT = parseFloat(el.modalCoMaxMarks?.value) || 14;
-      const l3 = parseFloat(el.modalCoL3Pct?.value) || 65;
-      const l2 = parseFloat(el.modalCoL2Pct?.value);
-      const qRows = [];
-      if (el.coModalQuestionsGrid) {
-        const coSelects = el.coModalQuestionsGrid.querySelectorAll('.modal-q-co');
-        const maxInputs = el.coModalQuestionsGrid.querySelectorAll('.modal-q-max');
-        for (let i = 0; i < 5; i++) {
-          qRows.push({
-            q: i + 1,
-            co: coSelects[i] ? coSelects[i].value : `CO${i + 1}`,
-            maxMarks: maxInputs[i] ? (parseFloat(maxInputs[i].value) || defT) : defT,
-          });
-        }
-      }
-      state.coConfig = normalizeCoConfig({
-        maxMarks: defT,
-        l3Pct: l3,
-        l2Pct: Number.isFinite(l2) ? l2 : 50,
-        questions: qRows.length === 5 ? qRows : defaultCoQuestions(defT),
-      });
+      state.coConfig = readDraftFromModalInputs();
       persistCoConfig(state.coConfig);
       syncCoInputs(state.coConfig);
       renderCoAttainmentSummary(true);
-      saveCurrentBatchToHistory();
+      scheduleSaveBatchToHistory(500);
       closeCoSettingsModal();
-      showToast('CO Attainment parameters updated.');
+      showToast('CO / PO Attainment parameters updated.');
     });
   }
 
@@ -3397,9 +4345,11 @@
   }
 
   function statusRank(sheet) {
-    if (sheet.rescan_recommended) return 0;
-    if (sheet.needs_review && !sheet.is_confirmed) return 1;
-    return 2;
+    const disp = getSheetDisplayStatus(sheet);
+    if (disp === 'RESCAN') return 0;
+    if (disp === 'CHECK') return 1;
+    if (disp === 'ALRIGHT') return 2;
+    return 3;
   }
 
   function updateSortIndicators() {
@@ -3433,23 +4383,28 @@
     updateSortIndicators();
 
     const query = state.searchQuery.toLowerCase().trim();
+    const rollCounts = buildOtherRollsMap(state.processedSheets);
     const filtered = state.processedSheets.filter(sheet => {
       const rollStr = String(sheet.final_enrolment || '').toLowerCase();
       const rKey = String(sheet.final_enrolment || '').trim().toUpperCase();
-      const nameStr = String((state.rosterDetails[rKey] && state.rosterDetails[rKey].name) || '').toLowerCase();
+      const nameStr = String((sheet.student_name || (state.rosterDetails[rKey] && state.rosterDetails[rKey].name) || '')).toLowerCase();
       // 1. Search Query Filter (roll or student name)
       if (query && !rollStr.includes(query) && !nameStr.includes(query)) {
         return false;
       }
+      const disp = getSheetDisplayStatus(sheet, { rollCounts });
       // 2. Status Chip Filter
-      if (state.activeFilter === 'OK') {
-        return !sheet.rescan_recommended && (!sheet.needs_review || sheet.is_confirmed);
+      if (state.activeFilter === 'VERIFIED' || state.activeFilter === 'OK') {
+        return disp === 'VERIFIED';
+      }
+      if (state.activeFilter === 'ALRIGHT') {
+        return disp === 'ALRIGHT';
       }
       if (state.activeFilter === 'CHECK') {
-        return sheet.needs_review && !sheet.rescan_recommended && !sheet.is_confirmed;
+        return disp === 'CHECK';
       }
       if (state.activeFilter === 'RESCAN') {
-        return sheet.rescan_recommended;
+        return disp === 'RESCAN';
       }
       return true; // 'ALL'
     });
@@ -3457,7 +4412,7 @@
     const dir = state.sortDir === 'desc' ? -1 : 1;
     filtered.sort((a, b) => {
       if (state.sortBy === 'roll') {
-        return String(a.final_enrolment || '').localeCompare(String(b.final_enrolment || '')) * dir;
+        return compareSheetsByEnrolment(a, b) * dir;
       }
       if (state.sortBy === 'marks') {
         const ma = parseMarkNum(a.final_total_marks);
@@ -3484,158 +4439,176 @@
     }
 
     filtered.forEach(sheet => {
-      const tr = document.createElement('tr');
-      tr.style.cursor = 'pointer';
-      const isDuplicate = sheet.review_reasons.includes('DUPLICATE_ENROLMENT');
-
-      if (sheet.rescan_recommended) tr.className = 'row-rescan';
-      else if (sheet.needs_review && !sheet.is_confirmed) tr.className = 'row-check';
-
-      const needsInspect = Boolean(sheet.rescan_recommended || (sheet.needs_review && !sheet.is_confirmed));
-      const dotCls = needsInspect ? 'review-dot-inspect' : 'review-dot-ok';
-      const dotTitle = needsInspect ? 'Needs inspection' : 'Verified (OK)';
-
-      // MERN StatusChip pill
-      let statusHtml = '';
-      if (sheet.rescan_recommended) {
-        statusHtml = '<span class="status-chip status-chip-danger"><span class="chip-dot"></span><span>Rescan</span></span>';
-      } else if (sheet.needs_review && !sheet.is_confirmed) {
-        statusHtml = '<span class="status-chip status-chip-warn"><span class="chip-dot"></span><span>Check</span></span>';
-      } else {
-        statusHtml = '<span class="status-chip status-chip-ready"><span class="chip-dot"></span><span>Verified</span></span>';
-      }
-
-      // Plain language reason tags (shows Verified pill when teacher confirmed with zero active issues)
-      const reasonSummary = summarizeSheetReasons(sheet.review_reasons, sheet.rescan_recommended, 4);
-      let reasonTags = '';
-      if (sheet.verified_clean && reasonSummary.unique.length === 0 && !sheet.rescan_recommended) {
-        reasonTags = `<div class="reason-tags-wrap"><span class="reason-tag reason-verified">Verified</span></div>`;
-      } else if (reasonSummary.isCollapsed) {
-        const cls = reasonSummary.summaryCat === 'rescan' ? 'reason-rescan' : (reasonSummary.summaryCat === 'check' ? 'reason-check' : 'reason-info');
-        reasonTags = `<div class="reason-tags-wrap"><span class="reason-tag reason-summary ${cls}" title="${escapeHtml(reasonSummary.fullTooltip)}">${escapeHtml(reasonSummary.summaryText)}</span></div>`;
-      } else if (reasonSummary.unique.length > 0) {
-        reasonTags = `<div class="reason-tags-wrap">` + reasonSummary.unique.map(u => {
-          const cls = u.cat === 'rescan' ? 'reason-rescan' : (u.cat === 'check' ? 'reason-check' : 'reason-info');
-          return `<span class="reason-tag ${cls}">${escapeHtml(u.text)}</span>`;
-        }).join('') + `</div>`;
-      }
-
-      const rollKey = String(sheet.final_enrolment || '').trim().toUpperCase();
-      const studentName = (sheet.student_name || (state.rosterDetails[rollKey] && state.rosterDetails[rollKey].name) || '').trim();
-      const confBadge = (sheet.enrolment && Number.isFinite(Number(sheet.enrolment.confidence)) && sheet.enrolment.confidence > 0)
-        ? `<span class="text-muted" style="font-size:0.65rem;font-weight:500;">${Math.round(sheet.enrolment.confidence * 100)}% conf</span>`
-        : '';
-      const studentSubHtml = studentName
-        ? `<div class="roster-student-sub is-clickable-name" data-name-id="${sheet.id}" title="Click to edit name (${escapeHtml(studentName)})">${escapeHtml(studentName)}</div>`
-        : `<div class="inline-name-empty-row">${confBadge} <button type="button" class="inline-add-name-btn" data-addname-id="${sheet.id}" title="Add student name">+ Add name</button></div>`;
-
-      const sumBadge = computeSheetSumBadge(sheet);
-      const sumBadgeHtml = sumBadge
-        ? `<span class="sum-pill ${sumBadge.cls}" title="${escapeHtml(sumBadge.title)}">${escapeHtml(sumBadge.text)}</span>`
-        : '';
-
-      const qList = Array.isArray(sheet.q_marks) ? sheet.q_marks : [];
-      const qBoxesHtml = [1, 2, 3, 4, 5].map(qNum => {
-        const qObj = qList.find(qm => (qm.q === qNum || qm.q_number === qNum || qm.question === qNum)) || {};
-        const qFlags = Array.isArray(qObj.flags) ? qObj.flags : [];
-        const qValRaw = (sheet[`q${qNum}`] !== undefined && sheet[`q${qNum}`] !== null) ? sheet[`q${qNum}`] : '';
-        const qChk = sanitizeAndValidateQMark(qValRaw, 14);
-        let flagCls = '';
-        if (!qChk.valid || qFlags.some(f => f === 'NON_NUMERIC' || f === 'OUT_OF_RANGE' || f === 'POOR_GRID_ALIGNMENT' || f === 'TABLE_DETECTION_FAILED')) {
-          flagCls = 'q-flag-err';
-        } else if (qFlags.length > 0 && !sheet.verified_clean) {
-          flagCls = 'q-flag-warn';
-        }
-        return `
-          <div class="qmark-chip-box ${flagCls}" title="Q${qNum}${qFlags.length ? ' (' + qFlags.join(', ') + ')' : ''}">
-            <span class="qmark-chip-lbl">Q${qNum}</span>
-            <input type="number" step="0.5" min="0" max="14" value="${qValRaw}" class="qmark-chip-input inline-q-input${qChk.valid ? '' : ' q-input-invalid'}" data-id="${sheet.id}" data-q="${qNum}" placeholder="—" />
-          </div>
-        `;
-      }).join('');
-
-      tr.innerHTML = `
-        <td class="font-mono text-muted">${sheet.id}</td>
-        <td class="no-print">
-          <img src="${sheet.thumbUrl}" class="table-thumb" title="Click to inspect" data-id="${sheet.id}" />
-        </td>
-        <td class="roll-cell ${isDuplicate ? 'roll-duplicate' : ''}">
-          <input type="text" value="${escapeHtml(sheet.final_enrolment)}" class="form-input form-input-slate mono uppercase inline-roll-input" data-id="${sheet.id}" style="width: 148px; padding: 4px 7px; font-size:0.84rem;" />
-          ${studentSubHtml}
-        </td>
-        <td style="text-align: center;">
-          <div class="qmarks-inline-grid">${qBoxesHtml}</div>
-        </td>
-        <td class="marks-cell">
-          <div class="marks-cell-wrap">
-            <input type="number" value="${sheet.final_total_marks}" min="0" max="100" step="0.5" class="form-input form-input-slate mono inline-marks-input" data-id="${sheet.id}" style="width: 82px; padding: 4px 6px; font-size:0.86rem;" />
-            ${sumBadgeHtml}
-          </div>
-        </td>
-        <td class="no-print">${statusHtml}</td>
-        <td class="reason-cell">${reasonTags || '<span class="text-muted" style="font-size: 0.78rem;">Clean reading</span>'}</td>
-        <td class="no-print" style="white-space: nowrap; text-align: right;">
-          <div class="row-actions-group">
-            ${sheet.rescan_recommended ? `<button class="btn btn-warning btn-sm btn-rescan" data-id="${sheet.id}" title="Rescan sheet">Rescan</button>` : ''}
-            <button class="btn btn-indigo-soft btn-sm btn-inspect" data-id="${sheet.id}" title="${dotTitle}">
-              <span class="review-dot ${dotCls}"></span>
-              Inspect
-            </button>
-            <button type="button" class="btn btn-danger-outline btn-sm btn-row-delete" data-id="${sheet.id}" title="Delete sheet">&times;</button>
-          </div>
-        </td>
-      `;
-
-      tr.addEventListener('click', (e) => {
-        if (e.target.closest('input') || e.target.closest('button')) return;
-        const idx = state.processedSheets.findIndex(item => item.id === sheet.id);
-        if (idx !== -1) openInspector(idx);
-      });
-
+      const tr = createReviewTableRow(sheet, rollCounts);
       el.reviewTableBody.appendChild(tr);
     });
+  }
 
-    // Attach Rescan click listeners
-    document.querySelectorAll('.btn-rescan').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = parseInt(btn.dataset.id, 10);
-        const s = state.processedSheets.find(item => item.id === id);
-        if (s) {
-          triggerRescanForSheet(s);
-        }
-      });
+  function createReviewTableRow(sheet, rollCounts) {
+    const tr = document.createElement('tr');
+    tr.style.cursor = 'pointer';
+    tr.dataset.sheetId = String(sheet.id);
+    const isDuplicate = sheet.review_reasons.includes('DUPLICATE_ENROLMENT');
+    const dispStatus = getSheetDisplayStatus(sheet, { rollCounts });
+
+    if (dispStatus === 'RESCAN') tr.className = 'row-rescan';
+    else if (dispStatus === 'CHECK') tr.className = 'row-check';
+    else tr.className = '';
+
+    const dotCls = (dispStatus === 'RESCAN' || dispStatus === 'CHECK')
+      ? 'review-dot-inspect'
+      : (dispStatus === 'VERIFIED' ? 'review-dot-verified' : 'review-dot-alright');
+    const dotTitle = dispStatus === 'VERIFIED'
+      ? 'Verified by teacher'
+      : (dispStatus === 'ALRIGHT' ? 'Alright (Auto-clean) — click to verify' : 'Needs inspection');
+
+    let statusHtml = '';
+    if (dispStatus === 'RESCAN') {
+      statusHtml = '<span class="status-chip status-chip-danger"><span class="chip-dot"></span><span>Rescan</span></span>';
+    } else if (dispStatus === 'CHECK') {
+      statusHtml = '<span class="status-chip status-chip-warn"><span class="chip-dot"></span><span>Check</span></span>';
+    } else if (dispStatus === 'VERIFIED') {
+      statusHtml = '<span class="status-chip status-chip-verified"><span class="chip-dot"></span><span>Verified</span></span>';
+    } else {
+      statusHtml = '<span class="status-chip status-chip-alright"><span class="chip-dot"></span><span>Alright</span></span>';
+    }
+
+    const reasonSummary = summarizeSheetReasons(sheet.review_reasons, sheet.rescan_recommended, 4);
+    let reasonTags = '';
+    if (dispStatus === 'VERIFIED' && reasonSummary.unique.length === 0) {
+      reasonTags = `<div class="reason-tags-wrap"><span class="reason-tag reason-verified">Verified</span></div>`;
+    } else if (dispStatus === 'ALRIGHT' && reasonSummary.unique.length === 0) {
+      reasonTags = `<div class="reason-tags-wrap"><span class="reason-tag reason-alright">Alright</span></div>`;
+    } else if (reasonSummary.isCollapsed) {
+      const cls = reasonSummary.summaryCat === 'rescan' ? 'reason-rescan' : (reasonSummary.summaryCat === 'check' ? 'reason-check' : 'reason-info');
+      reasonTags = `<div class="reason-tags-wrap"><span class="reason-tag reason-summary ${cls}" title="${escapeHtml(reasonSummary.fullTooltip)}">${escapeHtml(reasonSummary.summaryText)}</span></div>`;
+    } else if (reasonSummary.unique.length > 0) {
+      reasonTags = `<div class="reason-tags-wrap">` + reasonSummary.unique.map(u => {
+        const cls = u.cat === 'rescan' ? 'reason-rescan' : (u.cat === 'check' ? 'reason-check' : 'reason-info');
+        return `<span class="reason-tag ${cls}">${escapeHtml(u.text)}</span>`;
+      }).join('') + `</div>`;
+    }
+
+    const rollKey = String(sheet.final_enrolment || '').trim().toUpperCase();
+    const studentName = (sheet.student_name || (state.rosterDetails[rollKey] && state.rosterDetails[rollKey].name) || '').trim();
+    const confBadge = (sheet.enrolment && Number.isFinite(Number(sheet.enrolment.confidence)) && sheet.enrolment.confidence > 0)
+      ? `<span class="text-muted" style="font-size:0.65rem;font-weight:500;">${Math.round(sheet.enrolment.confidence * 100)}% conf</span>`
+      : '';
+    const studentSubHtml = studentName
+      ? `<div class="roster-student-sub is-clickable-name" data-name-id="${sheet.id}" title="Click to edit name (${escapeHtml(studentName)})">${escapeHtml(studentName)}</div>`
+      : `<div class="inline-name-empty-row">${confBadge} <button type="button" class="inline-add-name-btn" data-addname-id="${sheet.id}" title="Add student name">+ Add name</button></div>`;
+
+    const sumBadge = computeSheetSumBadge(sheet);
+    const sumBadgeHtml = sumBadge
+      ? `<span class="sum-pill ${sumBadge.cls}" title="${escapeHtml(sumBadge.title)}">${escapeHtml(sumBadge.text)}</span>`
+      : '';
+
+    const qList = Array.isArray(sheet.q_marks) ? sheet.q_marks : [];
+    const qBoxesHtml = [1, 2, 3, 4, 5].map(qNum => {
+      const qObj = qList.find(qm => (qm.q === qNum || qm.q_number === qNum || qm.question === qNum)) || {};
+      const qFlags = Array.isArray(qObj.flags) ? qObj.flags : [];
+      const qValRaw = (sheet[`q${qNum}`] !== undefined && sheet[`q${qNum}`] !== null) ? sheet[`q${qNum}`] : '';
+      const qChk = sanitizeAndValidateQMark(qValRaw, 14);
+      let flagCls = '';
+      if (!qChk.valid || qFlags.some(f => f === 'NON_NUMERIC' || f === 'OUT_OF_RANGE' || f === 'POOR_GRID_ALIGNMENT' || f === 'TABLE_DETECTION_FAILED')) {
+        flagCls = 'q-flag-err';
+      } else if (qFlags.length > 0 && dispStatus !== 'VERIFIED' && dispStatus !== 'ALRIGHT') {
+        flagCls = 'q-flag-warn';
+      }
+      return `
+        <div class="qmark-chip-box ${flagCls}" title="Q${qNum}${qFlags.length ? ' (' + qFlags.join(', ') + ')' : ''}">
+          <span class="qmark-chip-lbl">Q${qNum}</span>
+          <input type="number" step="0.5" min="0" max="14" value="${qValRaw}" class="qmark-chip-input inline-q-input${qChk.valid ? '' : ' q-input-invalid'}" data-id="${sheet.id}" data-q="${qNum}" placeholder="—" />
+        </div>
+      `;
+    }).join('');
+
+    tr.innerHTML = `
+      <td class="font-mono text-muted">${sheet.id}</td>
+      <td class="no-print">
+        <img src="${sheet.thumbUrl}" class="table-thumb" title="Click to inspect" data-id="${sheet.id}" />
+      </td>
+      <td class="roll-cell ${isDuplicate ? 'roll-duplicate' : ''}">
+        <input type="text" value="${escapeHtml(sheet.final_enrolment)}" class="form-input form-input-slate mono uppercase inline-roll-input" data-id="${sheet.id}" style="width: 148px; padding: 4px 7px; font-size:0.84rem;" />
+        ${studentSubHtml}
+      </td>
+      <td style="text-align: center;">
+        <div class="qmarks-inline-grid">${qBoxesHtml}</div>
+      </td>
+      <td class="marks-cell">
+        <div class="marks-cell-wrap">
+          <input type="number" value="${sheet.final_total_marks}" min="0" max="100" step="0.5" class="form-input form-input-slate mono inline-marks-input" data-id="${sheet.id}" style="width: 82px; padding: 4px 6px; font-size:0.86rem;" />
+          ${sumBadgeHtml}
+        </div>
+      </td>
+      <td class="no-print">${statusHtml}</td>
+      <td class="reason-cell">${reasonTags || '<span class="text-muted" style="font-size: 0.78rem;">Alright</span>'}</td>
+      <td class="no-print" style="white-space: nowrap; text-align: right;">
+        <div class="row-actions-group">
+          ${sheet.rescan_recommended ? `<button class="btn btn-warning btn-sm btn-rescan" data-id="${sheet.id}" title="Rescan sheet">Rescan</button>` : ''}
+          <button class="btn btn-indigo-soft btn-sm btn-inspect" data-id="${sheet.id}" title="${dotTitle}">
+            <span class="review-dot ${dotCls}"></span>
+            Inspect
+          </button>
+          <button type="button" class="btn btn-danger-outline btn-sm btn-row-delete" data-id="${sheet.id}" title="Delete sheet">&times;</button>
+        </div>
+      </td>
+    `;
+
+    bindReviewTableRowEvents(tr);
+    return tr;
+  }
+
+  function bindReviewTableRowEvents(tr) {
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('input') || e.target.closest('button')) return;
+      const id = parseInt(tr.dataset.sheetId, 10);
+      const idx = state.processedSheets.findIndex(item => item.id === id);
+      if (idx !== -1) openInspector(idx);
     });
 
-    // Attach inline change listeners
-    document.querySelectorAll('.inline-roll-input').forEach(input => {
-      input.addEventListener('change', (e) => {
+    const rescanBtn = tr.querySelector('.btn-rescan');
+    if (rescanBtn) {
+      rescanBtn.addEventListener('click', () => {
+        const id = parseInt(rescanBtn.dataset.id, 10);
+        const s = state.processedSheets.find(item => item.id === id);
+        if (s) triggerRescanForSheet(s);
+      });
+    }
+
+    const rollInp = tr.querySelector('.inline-roll-input');
+    if (rollInp) {
+      rollInp.addEventListener('change', (e) => {
         const id = parseInt(e.target.dataset.id, 10);
         const s = state.processedSheets.find(item => item.id === id);
         if (s) {
           s.final_enrolment = e.target.value.trim().toUpperCase();
           s.is_confirmed = true;
+          s.verified_by_user = false;
           evaluateBatchLevelQuality();
           renderReviewDashboard();
-          saveCurrentBatchToHistory();
+          scheduleSaveBatchToHistory(1500);
         }
       });
-    });
+    }
 
-    document.querySelectorAll('.inline-marks-input').forEach(input => {
-      input.addEventListener('change', (e) => {
+    const marksInp = tr.querySelector('.inline-marks-input');
+    if (marksInp) {
+      marksInp.addEventListener('change', (e) => {
         const id = parseInt(e.target.dataset.id, 10);
         const s = state.processedSheets.find(item => item.id === id);
         if (s) {
           s.final_total_marks = e.target.value.trim();
           s.is_confirmed = true;
+          s.verified_by_user = false;
           evaluateBatchLevelQuality();
           renderReviewDashboard();
-          saveCurrentBatchToHistory();
+          scheduleSaveBatchToHistory(1500);
         }
       });
-    });
+    }
 
-    document.querySelectorAll('.inline-q-input').forEach(input => {
+    tr.querySelectorAll('.inline-q-input').forEach(input => {
       input.addEventListener('input', (e) => {
         const chk = sanitizeAndValidateQMark(e.target.value, 14);
         e.target.classList.toggle('q-input-invalid', !chk.valid);
@@ -3654,15 +4627,15 @@
           }
           s[`q${qNum}`] = chk.str;
           s.is_confirmed = true;
+          s.verified_by_user = false;
           evaluateBatchLevelQuality();
           renderReviewDashboard();
-          saveCurrentBatchToHistory();
+          scheduleSaveBatchToHistory(1500);
         }
       });
     });
 
-    // Attach inline Student Name add/edit listeners
-    document.querySelectorAll('.inline-add-name-btn, .roster-student-sub.is-clickable-name').forEach(triggerEl => {
+    tr.querySelectorAll('.inline-add-name-btn, .roster-student-sub.is-clickable-name').forEach(triggerEl => {
       triggerEl.addEventListener('click', (e) => {
         e.stopPropagation();
         const id = parseInt(triggerEl.dataset.addnameId || triggerEl.dataset.nameId, 10);
@@ -3692,10 +4665,12 @@
           if (commit) {
             const nextName = inp.value.trim();
             sheet.student_name = nextName;
+            sheet.verified_by_user = false;
+            sheet.is_confirmed = true;
             if (rollKey) syncStudentNameToState(rollKey, nextName);
             evaluateBatchLevelQuality();
             renderReviewDashboard();
-            saveCurrentBatchToHistory();
+            scheduleSaveBatchToHistory(1500);
             if (nextName) showToast(`Updated name for ${rollKey || 'Sheet #' + sheet.id}.`);
           } else {
             renderReviewTable();
@@ -3709,26 +4684,21 @@
       });
     });
 
-    // Attach Row Delete click listeners
-    document.querySelectorAll('.btn-row-delete').forEach(btn => {
-      btn.addEventListener('click', (e) => {
+    const delBtn = tr.querySelector('.btn-row-delete');
+    if (delBtn) {
+      delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const id = parseInt(btn.dataset.id, 10);
+        const id = parseInt(delBtn.dataset.id, 10);
         const idx = state.processedSheets.findIndex(item => item.id === id);
-        if (idx !== -1) {
-          deleteSheetAtIndex(idx, { reopenInspector: false });
-        }
+        if (idx !== -1) deleteSheetAtIndex(idx, { reopenInspector: false });
       });
-    });
+    }
 
-    // Attach Inspect click listeners
-    document.querySelectorAll('.btn-inspect, .table-thumb').forEach(btn => {
+    tr.querySelectorAll('.btn-inspect, .table-thumb').forEach(btn => {
       btn.addEventListener('click', () => {
         const id = parseInt(btn.dataset.id, 10);
         const idx = state.processedSheets.findIndex(item => item.id === id);
-        if (idx !== -1) {
-          openInspector(idx);
-        }
+        if (idx !== -1) openInspector(idx);
       });
     });
   }
@@ -4357,10 +5327,11 @@
       }
     });
 
-    // Reasons list (Verified by teacher when confirmed cleanly, else deduplicated active reasons)
+    // Reasons list (Verified by teacher vs Alright vs active reasons)
     el.inspectorReasonsList.innerHTML = '';
     const inspectorReasons = summarizeSheetReasons(sheet.review_reasons, sheet.rescan_recommended, 4);
-    if (sheet.verified_clean && inspectorReasons.unique.length === 0 && !sheet.rescan_recommended) {
+    const dispStatus = getSheetDisplayStatus(sheet);
+    if (dispStatus === 'VERIFIED' && inspectorReasons.unique.length === 0) {
       const div = document.createElement('div');
       div.className = 'reason-tag reason-verified';
       div.style.padding = '6px 10px';
@@ -4376,7 +5347,11 @@
         el.inspectorReasonsList.appendChild(div);
       });
     } else {
-      el.inspectorReasonsList.innerHTML = '<span class="text-muted" style="font-size: 0.85rem;">All fields clean and verified.</span>';
+      const div = document.createElement('div');
+      div.className = 'reason-tag reason-alright';
+      div.style.padding = '6px 10px';
+      div.textContent = 'All fields look alright — click Save & Next to mark Verified';
+      el.inspectorReasonsList.appendChild(div);
     }
 
     el.sheetNavIndex.textContent = `${index + 1} / ${state.processedSheets.length}`;
@@ -4386,7 +5361,14 @@
     el.inspectorModal.style.display = 'flex';
   }
 
-  function commitInspectorChanges() {
+  function closeInspectorModal() {
+    if (el.inspectorModal) el.inspectorModal.style.display = 'none';
+    evaluateBatchLevelQuality();
+    renderReviewDashboard();
+    flushPendingBatchHistorySave({ refreshRecent: false });
+  }
+
+  function commitInspectorChanges({ deferHeavyRefresh = false } = {}) {
     const sheet = state.processedSheets[state.currentInspectIndex];
     if (!sheet) return false;
     for (let n = 1; n <= 5; n++) {
@@ -4415,33 +5397,52 @@
     if (el.editQ4) sheet.q4 = el.editQ4.value.trim();
     if (el.editQ5) sheet.q5 = el.editQ5.value.trim();
     sheet.is_confirmed = true;
+    sheet.verified_by_user = true;
     sheet.needs_review = false;
     sheet.rescan_recommended = false;
 
-    evaluateBatchLevelQuality();
-    renderReviewDashboard();
-    saveCurrentBatchToHistory();
-    showToast(`Sheet #${sheet.id} confirmed and saved.`);
+    const savedId = sheet.id;
+    scheduleSaveBatchToHistory(1500);
+    if (deferHeavyRefresh) {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          evaluateBatchLevelQuality();
+          patchReviewRowById(savedId);
+        });
+      } else {
+        evaluateBatchLevelQuality();
+        patchReviewRowById(savedId);
+      }
+    } else {
+      evaluateBatchLevelQuality();
+      renderReviewDashboard();
+    }
+    showToast(`Sheet #${sheet.id} verified and saved.`);
     return true;
   }
 
   function saveAndAdvanceFlagged() {
     const curIdx = state.currentInspectIndex;
-    if (!commitInspectorChanges()) return;
+    const curSheet = state.processedSheets[curIdx];
     const nextFlagged = findNextFlaggedIndex(curIdx);
-    if (nextFlagged !== -1 && nextFlagged !== curIdx) {
-      openInspector(nextFlagged);
+    if (!commitInspectorChanges({ deferHeavyRefresh: true })) return;
+    const targetNext = nextFlagged !== -1 && nextFlagged !== curIdx && state.processedSheets[nextFlagged] && state.processedSheets[nextFlagged] !== curSheet
+      ? nextFlagged
+      : -1;
+    if (targetNext !== -1) {
+      openInspector(targetNext);
     } else {
-      el.inspectorModal.style.display = 'none';
+      closeInspectorModal();
     }
   }
 
   el.btnSaveInspector.addEventListener('click', () => {
-    if (!commitInspectorChanges()) return;
-    if (state.currentInspectIndex < state.processedSheets.length - 1) {
-      openInspector(state.currentInspectIndex + 1);
+    const nextIdx = state.currentInspectIndex + 1;
+    if (!commitInspectorChanges({ deferHeavyRefresh: true })) return;
+    if (nextIdx < state.processedSheets.length) {
+      openInspector(nextIdx);
     } else {
-      el.inspectorModal.style.display = 'none';
+      closeInspectorModal();
     }
   });
 
@@ -4464,7 +5465,7 @@
   });
 
   el.btnCloseInspector.addEventListener('click', () => {
-    el.inspectorModal.style.display = 'none';
+    closeInspectorModal();
   });
 
   // ============================================================================
@@ -4475,10 +5476,15 @@
   let pendingExportAction = null;
 
   function countUnreviewedSheets() {
-    return state.processedSheets.filter(s => (s.needs_review && !s.is_confirmed) || s.rescan_recommended).length;
+    const rollCounts = buildOtherRollsMap(state.processedSheets);
+    return state.processedSheets.filter(s => {
+      const disp = getSheetDisplayStatus(s, { rollCounts });
+      return disp === 'CHECK' || disp === 'RESCAN';
+    }).length;
   }
 
-  function checkReviewBeforeExport(actionType, callback) {
+  async function checkReviewBeforeExport(actionType, callback) {
+    await flushPendingBatchHistorySave({ refreshRecent: false });
     const unreviewed = countUnreviewedSheets();
     if (unreviewed > 0) {
       pendingExportAction = callback;
@@ -4583,8 +5589,30 @@
   async function resolveSheetJpegForPdf(sheet) {
     const srcObj = sheet.file || sheet.thumbUrl;
     if (!srcObj) return null;
-    const objUrl = (typeof srcObj === 'string') ? srcObj : URL.createObjectURL(srcObj);
+    let objUrl = null;
+    let revokeObjUrl = false;
     try {
+      if (typeof srcObj === 'string') {
+        objUrl = srcObj;
+      } else if (srcObj && srcObj.isStagedPdfPage && srcObj.image_url) {
+        const resp = await fetch(`${state.apiBaseUrl}${srcObj.image_url}`, {
+          method: 'GET',
+          headers: { 'X-API-Key': state.apiKey },
+        });
+        if (!resp.ok) {
+          objUrl = sheet.thumbUrl || null;
+        } else {
+          const blob = await resp.blob();
+          objUrl = URL.createObjectURL(blob);
+          revokeObjUrl = true;
+        }
+      } else if (typeof Blob !== 'undefined' && srcObj instanceof Blob) {
+        objUrl = URL.createObjectURL(srcObj);
+        revokeObjUrl = true;
+      } else if (sheet.thumbUrl) {
+        objUrl = sheet.thumbUrl;
+      }
+      if (!objUrl) return null;
       const img = await new Promise((resolve, reject) => {
         const im = new Image();
         im.onload = () => resolve(im);
@@ -4614,7 +5642,7 @@
     } catch (e) {
       return null;
     } finally {
-      if (typeof srcObj !== 'string') {
+      if (revokeObjUrl && objUrl) {
         try { URL.revokeObjectURL(objUrl); } catch (e) {}
       }
     }
@@ -4624,7 +5652,7 @@
     if (state.processedSheets.length === 0) { showToast('No cover sheets to export.'); return; }
     showToast(`Building scanned cover sheets PDF (${state.processedSheets.length} pages)...`);
     const resolved = [];
-    for (const sheet of state.processedSheets) {
+    for (const sheet of sortSheetsByEnrolmentAsc(state.processedSheets)) {
       const item = await resolveSheetJpegForPdf(sheet);
       if (item) resolved.push(item);
     }
@@ -4639,8 +5667,21 @@
     showToast(`Exported ${resolved.length}-page cover sheets binder PDF.`);
   }
 
+  function confirmCoDuplicateExportGuard() {
+    const rollCounts = buildOtherRollsMap(state.processedSheets);
+    const dupRolls = [];
+    rollCounts.forEach((cnt, r) => { if (cnt > 1) dupRolls.push(r); });
+    if (dupRolls.length > 0) {
+      return confirm(
+        `Warning: Duplicate roll numbers detected (${dupRolls.slice(0, 4).join(', ')}${dupRolls.length > 4 ? '...' : ''}). Exporting CO averages with duplicate sheets may skew class statistics. Export anyway?`
+      );
+    }
+    return true;
+  }
+
   function performExportCoXlsx() {
     if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
+    if (!confirmCoDuplicateExportGuard()) return;
     syncCoConfigFromInputs();
     const xlsxBytes = buildCOWorkbookXlsx(state.processedSheets, state.subjectCodeDeclared, state.rosterDetails, state.coConfig, state.examName);
     const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -4649,11 +5690,12 @@
       new Blob([xlsxBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
       `${subject}_CO_Attainment_${dateStr}.xlsx`
     );
-    showToast(`Exported CO Attainment workbook for ${state.processedSheets.length} students.`);
+    showToast(`Exported CO/PO Attainment workbook for ${state.processedSheets.length} students.`);
   }
 
   function performExportCoCsv() {
     if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
+    if (!confirmCoDuplicateExportGuard()) return;
     syncCoConfigFromInputs();
     const csvContent = '\uFEFF' + buildCoAttainmentCsv(state.processedSheets, state.subjectCodeDeclared, state.rosterDetails, state.coConfig, state.examName);
     const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -4664,6 +5706,7 @@
 
   function performExportCoPdf() {
     if (state.processedSheets.length === 0) { showToast('No records to export.'); return; }
+    if (!confirmCoDuplicateExportGuard()) return;
     syncCoConfigFromInputs();
     const pdfBytes = buildCoReportPdf(state.processedSheets, state.subjectCodeDeclared, state.rosterDetails, state.coConfig, state.examName);
     const subject = (state.subjectCodeDeclared || 'SUBJECT').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -4690,8 +5733,11 @@
   });
 
   // "New Batch" Nav button handler
-  el.btnNewBatchNav.addEventListener('click', () => {
+  el.btnNewBatchNav.addEventListener('click', async () => {
     if (confirm('Return to home screen? Saved batch remains in Recent Batches.')) {
+      if (state.processedSheets && state.processedSheets.length > 0) {
+        await flushPendingBatchHistorySave({ refreshRecent: false });
+      }
       revokeStagedObjectUrls();
       state.stagedFiles = [];
       state.processedSheets = [];
@@ -4699,6 +5745,9 @@
       state.subjectCodeDeclared = '';
       state.rosterList = [];
       state.rosterDetails = {};
+      state.sortBy = 'roll';
+      state.sortDir = 'asc';
+      state.activeFilter = 'ALL';
       state.coConfig = loadSavedCoConfig();
       syncCoInputs(state.coConfig);
       el.inputSubjectCode.value = '';
@@ -4718,7 +5767,7 @@
         if (!confirm('OCR processing is currently active. Stop and return to Home screen?')) return;
         state.cancelRequested = true;
       } else if (state.processedSheets && state.processedSheets.length > 0) {
-        await saveCurrentBatchToHistory();
+        await saveCurrentBatchToHistory({ refreshRecent: false });
       }
       switchView('NEW_BATCH');
     });
@@ -4729,7 +5778,7 @@
     el.btnExitAppNav.addEventListener('click', async () => {
       if (!confirm('Save current batch and close ExamScan Desktop completely?')) return;
       if (state.processedSheets && state.processedSheets.length > 0) {
-        await saveCurrentBatchToHistory();
+        await saveCurrentBatchToHistory({ refreshRecent: false });
       }
 
       const sendExitRequest = async (forceFlag) => fetch(`${state.apiBaseUrl}/v2/system/exit`, {
@@ -4781,7 +5830,7 @@
 
     if (e.key === 'Escape') {
       e.preventDefault();
-      el.inspectorModal.style.display = 'none';
+      closeInspectorModal();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -4818,10 +5867,16 @@
 
   // Close modals when clicking backdrop
   window.addEventListener('click', (e) => {
-    if (e.target === el.inspectorModal) el.inspectorModal.style.display = 'none';
+    if (e.target === el.inspectorModal) closeInspectorModal();
     if (e.target === el.coSettingsModal) closeCoSettingsModal();
     if (e.target === el.studentListModal) closeStudentListModal();
     if (e.target === el.releaseNotesModal) el.releaseNotesModal.style.display = 'none';
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (historyDirty && state.processedSheets && state.processedSheets.length > 0) {
+      flushPendingBatchHistorySave({ refreshRecent: false, keepalive: true });
+    }
   });
 
   // ============================================================================

@@ -245,3 +245,92 @@ def test_localiser_default_off(client, sample_jpeg_bytes):
     assert data["page_status"] == "NOT_RUN"
     assert data["page_confidence"] is None
     assert data["page_quad"] is None
+
+
+def test_convert_pdf_limits_streaming_and_cleanup(client, monkeypatch, tmp_path):
+    """Tests 200 MB config limit defaults, streaming oversize rejection, and temp PDF cleanup."""
+    from app.config import settings
+
+    assert settings.MAX_PDF_UPLOAD_MB >= 200
+    assert settings.MAX_PDF_PAGES >= 250
+
+    monkeypatch.setattr(settings, "TEMP_DIR", tmp_path)
+    monkeypatch.setattr(settings, "MAX_PDF_UPLOAD_MB", 1)
+
+    oversized_pdf = b"%PDF-1.4\n" + (b"0" * (1024 * 1024 + 4096))
+    resp = client.post(
+        "/v2/convert-pdf",
+        files={"file": ("huge.pdf", oversized_pdf, "application/pdf")},
+    )
+    assert resp.status_code == 400
+    assert "exceeds" in resp.json()["error"]["message"].lower() or "exceeds" in str(resp.json()).lower()
+    leftover_pdfs = list(tmp_path.glob("upload_pdf_*.pdf"))
+    assert leftover_pdfs == []
+
+
+def test_convert_pdf_staged_session_and_predict_staged(client, monkeypatch, tmp_path, sample_jpeg_bytes):
+    """Tests mode=staged disk session creation, image retrieval, and zero-copy /v2/predict-staged."""
+    import io
+    from PIL import Image
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(settings, "TEMP_DIR", tmp_path / "tmp")
+
+    img = Image.open(io.BytesIO(sample_jpeg_bytes)).convert("RGB")
+    pdf_buf = io.BytesIO()
+    img.save(pdf_buf, format="PDF")
+
+    conv_resp = client.post(
+        "/v2/convert-pdf",
+        files={"file": ("bundle.pdf", pdf_buf.getvalue(), "application/pdf")},
+        data={"scale": "1.0", "mode": "staged"},
+    )
+    assert conv_resp.status_code == 200, conv_resp.text
+    conv_data = conv_resp.json()
+    assert conv_data["mode"] == "staged"
+    assert conv_data["total_pages"] == 1
+    sid = conv_data["session_id"]
+    pg = conv_data["pages"][0]
+    assert "base64_data" not in pg
+    assert pg["image_url"] == f"/v2/pdf-sessions/{sid}/{pg['filename']}"
+
+    img_resp = client.get(pg["image_url"])
+    assert img_resp.status_code == 200
+    assert img_resp.headers["content-type"].startswith("image/jpeg")
+
+    pred_resp = client.post(
+        "/v2/predict-staged",
+        data={
+            "session_id": sid,
+            "filename": pg["filename"],
+            "extract_total_marks": "true",
+            "extract_question_marks": "true",
+        },
+    )
+    assert pred_resp.status_code == 200, pred_resp.text
+    pred_data = pred_resp.json()
+    assert pred_data["format_id"] in ("format_original", "format_v2")
+    assert pred_data["total_marks"]["value"] == 12
+
+
+def test_predict_runs_in_threadpool_without_blocking_health(client, sample_jpeg_bytes):
+    """Tests concurrent /v2/predict execution with /health remaining responsive."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def do_predict():
+        return client.post(
+            "/v2/predict",
+            files={"file": ("page_000004.jpg", sample_jpeg_bytes, "image/jpeg")},
+        )
+
+    def do_health():
+        return client.get("/health")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f1 = pool.submit(do_predict)
+        f2 = pool.submit(do_predict)
+        fh = pool.submit(do_health)
+        assert fh.result().status_code == 200
+        assert f1.result().status_code == 200
+        assert f2.result().status_code == 200

@@ -7,8 +7,12 @@ from typing import List, Optional, Dict, Any
 from pathlib import Path
 from dataclasses import asdict
 from datetime import datetime, timezone
+import gc
 import json
 import re
+import shutil
+import tempfile
+import threading
 import time
 import logging
 import os
@@ -16,7 +20,9 @@ import base64
 import cv2
 
 from fastapi import APIRouter, File, UploadFile, Form, HTTPException, Depends, Request, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 import numpy as np
 
 from app.config import settings
@@ -84,19 +90,40 @@ class OCRv2Pipeline:
         self.review_manager = BatchReviewManager()
         self.table_detector = DualAnchorTableDetector()
         self.cell_reader = SharedCellReader()
-        self.ort_session = get_ort_session()
+        ort_threads = int(os.getenv("ORT_THREADS", str(settings.ORT_THREADS)))
+        self.ort_session = get_ort_session(threads=ort_threads)
         logger.info("OCR v2 pipeline components initialized successfully.")
 
 
 
 _pipeline_instance: Optional[OCRv2Pipeline] = None
+_pipeline_lock = threading.Lock()
+_gc_lock = threading.Lock()
+_gc_counter = 0
 
 
 def get_pipeline() -> OCRv2Pipeline:
     global _pipeline_instance
     if _pipeline_instance is None:
-        _pipeline_instance = OCRv2Pipeline()
+        with _pipeline_lock:
+            if _pipeline_instance is None:
+                _pipeline_instance = OCRv2Pipeline()
     return _pipeline_instance
+
+
+def _maybe_trim_memory() -> None:
+    """Amortize GC and heap trimming every 10 sheets to reduce per-request latency."""
+    global _gc_counter
+    with _gc_lock:
+        _gc_counter += 1
+        should_collect = (_gc_counter % 10 == 0)
+    if should_collect:
+        gc.collect()
+        try:
+            import ctypes
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 
 def _norm_box(x1: float, y1: float, x2: float, y2: float, w: int, h: int) -> Optional[List[float]]:
@@ -764,20 +791,86 @@ def process_sheet_bytes(
             prev_mat = cv2.resize(align_res.image, (1000, int(prev_h * scale)), interpolation=cv2.INTER_AREA)
         else:
             prev_mat = align_res.image
-        success, buf = cv2.imencode(".jpg", prev_mat, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        success, buf = cv2.imencode(".jpg", prev_mat, [cv2.IMWRITE_JPEG_QUALITY, 68])
         if success:
             resp_dict["image_preview"] = f"data:image/jpeg;base64,{base64.b64encode(buf).decode('ascii')}"
 
-    # Explicitly release buffers and trim Linux glibc heap to keep RAM < 350 MB
-    import gc
-    gc.collect()
-    try:
-        import ctypes
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
-    except Exception:
-        pass
+    _maybe_trim_memory()
 
     return resp_dict
+
+
+def _log_predict_received(filename: str, size_kb: float, content_type: Optional[str], current_key: KeyInfo) -> None:
+    recv_log = (
+        f"\n{'='*60}\n"
+        f">>> [PREDICT RECEIVED] File: {filename} | Size: {size_kb:.2f} KB | ContentType: {content_type}\n"
+        f"    Caller Key: {current_key.key_id} ({current_key.name})\n"
+        f"{'='*60}"
+    )
+    logger.info(recv_log)
+    print(recv_log, flush=True)
+
+
+def _log_predict_complete(filename: str, elapsed_ms: float, result: Dict[str, Any]) -> None:
+    enrolment = result.get("enrolment", {}).get("value") if isinstance(result.get("enrolment"), dict) else None
+    conf = result.get("enrolment", {}).get("confidence") if isinstance(result.get("enrolment"), dict) else None
+    total = result.get("total_marks", {}).get("value") if isinstance(result.get("total_marks"), dict) else None
+    sum_info = result.get("marks_sum", {})
+    sum_status = sum_info.get("status") if isinstance(sum_info, dict) else None
+    q_marks = result.get("q_marks", [])
+    q_summary = [f"Q{q.get('q')}: {q.get('value')}" for q in q_marks if isinstance(q, dict)] if q_marks else []
+
+    complete_log = (
+        f"\n{'='*60}\n"
+        f"<<< [PREDICT COMPLETE] File: {filename} in {elapsed_ms:.2f} ms\n"
+        f"    [OUTPUT GENERATED]:\n"
+        f"    * Enrolment: {enrolment} (confidence: {conf})\n"
+        f"    * Total Marks: {total}\n"
+        f"    * Sum Agreement Status: {sum_status}\n"
+        f"    * Question Marks: {q_summary}\n"
+        f"    * Needs Review: {result.get('needs_review')} (Reasons: {result.get('review_reasons')})\n"
+        f"    * Rescan Recommended: {result.get('rescan_recommended')}\n"
+        f"{'='*60}"
+    )
+    logger.info(complete_log)
+    print(complete_log, flush=True)
+
+
+async def _run_predict_bytes_async(
+    content: bytes,
+    filename: str,
+    pipeline: OCRv2Pipeline,
+    content_type: Optional[str],
+    current_key: KeyInfo,
+    extract_total_marks: bool,
+    extract_question_marks: bool,
+    phase: Optional[str],
+    enable_m7_rules: Optional[bool],
+    enable_page_localiser: Optional[bool],
+    subject_code_declared: Optional[str],
+) -> Dict[str, Any]:
+    _log_predict_received(filename, len(content) / 1024.0, content_type, current_key)
+    t0 = time.time()
+    try:
+        result = await run_in_threadpool(
+            process_sheet_bytes,
+            content,
+            filename,
+            pipeline,
+            extract_total_marks=extract_total_marks,
+            extract_question_marks=extract_question_marks,
+            phase=phase,
+            enable_m7_rules=enable_m7_rules,
+            enable_page_localiser=enable_page_localiser,
+            subject_code_declared=subject_code_declared,
+        )
+    except Exception as exc:
+        err_log = f"\n{'='*60}\n!!! [PREDICT ERROR] for {filename}: {exc}\n{'='*60}"
+        logger.error(err_log, exc_info=True)
+        print(err_log, flush=True)
+        raise exc
+    _log_predict_complete(filename, (time.time() - t0) * 1000.0, result)
+    return result
 
 
 
@@ -806,62 +899,19 @@ async def predict_v2(
 
     pipeline = get_pipeline()
     content = await file.read()
-    filename = file.filename or "unknown"
-    size_kb = len(content) / 1024.0
-    
-    recv_log = (
-        f"\n{'='*60}\n"
-        f">>> [PREDICT RECEIVED] File: {filename} | Size: {size_kb:.2f} KB | ContentType: {file.content_type}\n"
-        f"    Caller Key: {current_key.key_id} ({current_key.name})\n"
-        f"{'='*60}"
+    return await _run_predict_bytes_async(
+        content=content,
+        filename=file.filename or "unknown",
+        pipeline=pipeline,
+        content_type=file.content_type,
+        current_key=current_key,
+        extract_total_marks=extract_total_marks,
+        extract_question_marks=extract_question_marks,
+        phase=phase,
+        enable_m7_rules=enable_m7_rules,
+        enable_page_localiser=enable_page_localiser,
+        subject_code_declared=subject_code_declared,
     )
-    logger.info(recv_log)
-    print(recv_log, flush=True)
-
-    t0 = time.time()
-    try:
-        result = process_sheet_bytes(
-            content,
-            filename,
-            pipeline,
-            extract_total_marks=extract_total_marks,
-            extract_question_marks=extract_question_marks,
-            phase=phase,
-            enable_m7_rules=enable_m7_rules,
-            enable_page_localiser=enable_page_localiser,
-            subject_code_declared=subject_code_declared,
-        )
-    except Exception as exc:
-        err_log = f"\n{'='*60}\n!!! [PREDICT ERROR] for {filename}: {exc}\n{'='*60}"
-        logger.error(err_log, exc_info=True)
-        print(err_log, flush=True)
-        raise exc
-    elapsed_ms = (time.time() - t0) * 1000.0
-
-    enrolment = result.get("enrolment", {}).get("value") if isinstance(result.get("enrolment"), dict) else None
-    conf = result.get("enrolment", {}).get("confidence") if isinstance(result.get("enrolment"), dict) else None
-    total = result.get("total_marks", {}).get("value") if isinstance(result.get("total_marks"), dict) else None
-    sum_info = result.get("marks_sum", {})
-    sum_status = sum_info.get("status") if isinstance(sum_info, dict) else None
-    q_marks = result.get("q_marks", [])
-    q_summary = [f"Q{q.get('q')}: {q.get('value')}" for q in q_marks if isinstance(q, dict)] if q_marks else []
-
-    complete_log = (
-        f"\n{'='*60}\n"
-        f"<<< [PREDICT COMPLETE] File: {filename} in {elapsed_ms:.2f} ms\n"
-        f"    [OUTPUT GENERATED]:\n"
-        f"    * Enrolment: {enrolment} (confidence: {conf})\n"
-        f"    * Total Marks: {total}\n"
-        f"    * Sum Agreement Status: {sum_status}\n"
-        f"    * Question Marks: {q_summary}\n"
-        f"    * Needs Review: {result.get('needs_review')} (Reasons: {result.get('review_reasons')})\n"
-        f"    * Rescan Recommended: {result.get('rescan_recommended')}\n"
-        f"{'='*60}"
-    )
-    logger.info(complete_log)
-    print(complete_log, flush=True)
-
-    return result
 
 
 @router.post("/batch")
@@ -899,7 +949,8 @@ async def batch_v2(
                 detail=f"File '{file.filename}' has unsupported format '{ext}'.",
             )
         content = await file.read()
-        sheet_res = process_sheet_bytes(
+        sheet_res = await run_in_threadpool(
+            process_sheet_bytes,
             content,
             file.filename or "unknown",
             pipeline,
@@ -967,39 +1018,57 @@ async def batch_v2(
     }
 
 
-@router.post("/convert-pdf")
-async def convert_pdf_endpoint(
-    request: Request,
-    file: UploadFile = File(..., description="PDF file containing exam sheets"),
-    scale: float = Form(2.0),
-    output_dir: Optional[str] = Form(None),
-    current_key: KeyInfo = Depends(get_current_key),
-):
-    """
-    Extracts all pages from an uploaded PDF document and renders each as a high-resolution JPEG image.
-    Supports writing directly to a local output directory or returning base64 images.
-    """
-    rate_limiter.check_rate_limit(current_key.key_id, current_key.rate_limit_rpm)
-    ext = Path(file.filename or "").suffix.lower()
-    if ext != ".pdf":
+_PDF_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+_PDF_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\.jpg$")
+
+
+def _get_pdf_sessions_dir() -> Path:
+    sessions_dir = settings.UPLOAD_DIR / "pdf_sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    return sessions_dir
+
+
+def _cleanup_expired_pdf_sessions(max_age_seconds: int = 86400) -> None:
+    """Deletes staged PDF session directories older than 24 hours."""
+    sessions_dir = _get_pdf_sessions_dir()
+    cutoff = time.time() - max_age_seconds
+    for child in sessions_dir.iterdir():
+        if child.is_dir():
+            try:
+                if child.stat().st_mtime < cutoff:
+                    shutil.rmtree(child, ignore_errors=True)
+            except Exception:
+                pass
+
+
+def _resolve_staged_pdf_file(session_id: str, filename: str) -> Path:
+    if not _PDF_SESSION_RE.match(session_id or "") or not _PDF_FILENAME_RE.match(filename or ""):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file format '{ext}'. Expected a .pdf document.",
+            detail="Invalid PDF session or filename.",
         )
+    target = (_get_pdf_sessions_dir() / session_id / filename).resolve()
+    sessions_root = _get_pdf_sessions_dir().resolve()
+    if sessions_root not in target.parents or not target.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Staged PDF page not found.",
+        )
+    return target
 
+
+def _render_pdf_on_disk(
+    temp_pdf_path: Path,
+    original_filename: str,
+    scale: float,
+    output_dir: Optional[str],
+    mode: str,
+) -> Dict[str, Any]:
     import io
-    import base64
     import pypdfium2 as pdfium
 
-    content = await file.read()
-    if len(content) < 10 or len(content) > 50 * 1024 * 1024 or not content.lstrip().startswith(b"%PDF-"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is empty, exceeds 50MB, or is not a valid PDF.",
-        )
-
     try:
-        pdf = pdfium.PdfDocument(content)
+        pdf = pdfium.PdfDocument(str(temp_pdf_path))
     except Exception as exc:
         logger.error(f"Failed to open PDF document: {exc}")
         raise HTTPException(
@@ -1014,26 +1083,55 @@ async def convert_pdf_endpoint(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="PDF document contains 0 pages.",
             )
-        if total_pages > 100:
+        if total_pages > settings.MAX_PDF_PAGES:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"PDF contains {total_pages} pages; maximum supported per upload is 100 pages.",
+                detail=f"PDF contains {total_pages} pages; maximum supported per upload is {settings.MAX_PDF_PAGES} pages.",
             )
 
-        # Check output directory
+        is_staged = (mode == "staged")
+        session_id = f"sess-{int(time.time()*1000)}-{os.urandom(4).hex()}"
+        staged_dir = None
+        if is_staged:
+            _cleanup_expired_pdf_sessions()
+            staged_dir = _get_pdf_sessions_dir() / session_id
+            staged_dir.mkdir(parents=True, exist_ok=True)
+
         target_dir = None
-        if output_dir and os.path.isdir(output_dir):
+        if not is_staged and output_dir and os.path.isdir(output_dir):
             target_dir = Path(output_dir)
 
-        base_stem = Path(file.filename or "sheet").stem
+        base_stem = Path(original_filename or "sheet").stem
         unique_prefix = f"pdf-{int(time.time()*1000)}-{os.urandom(4).hex()}"
         pages_data = []
 
-        for idx, page in enumerate(pdf):
+        for idx in range(total_pages):
             page_num = idx + 1
-            pil_img = page.render(scale=scale).to_pil()
+            page = pdf[idx]
+            try:
+                pil_img = page.render(scale=scale).to_pil()
+            finally:
+                try:
+                    page.close()
+                except Exception:
+                    pass
             if pil_img.mode != "RGB":
                 pil_img = pil_img.convert("RGB")
+
+            if is_staged and staged_dir is not None:
+                page_filename = f"page_{page_num:03d}.jpg"
+                dest_path = staged_dir / page_filename
+                pil_img.save(dest_path, "JPEG", quality=88)
+                pages_data.append({
+                    "page_number": page_num,
+                    "filename": page_filename,
+                    "original_name": f"{base_stem} (Page {page_num})",
+                    "width": pil_img.width,
+                    "height": pil_img.height,
+                    "size_bytes": os.path.getsize(dest_path),
+                    "image_url": f"/v2/pdf-sessions/{session_id}/{page_filename}",
+                })
+                continue
 
             page_filename = f"{unique_prefix}-p{page_num:03d}.jpg"
             page_info = {
@@ -1058,15 +1156,150 @@ async def convert_pdf_endpoint(
 
             pages_data.append(page_info)
 
-        logger.info(f"Successfully converted PDF ({total_pages} pages) to images.")
-        return {
+        logger.info(f"Successfully converted PDF ({total_pages} pages, mode={mode}) to images.")
+        resp: Dict[str, Any] = {
             "success": True,
-            "filename": file.filename,
+            "filename": original_filename,
             "total_pages": total_pages,
+            "mode": "staged" if is_staged else "base64",
             "pages": pages_data,
         }
+        if is_staged:
+            resp["session_id"] = session_id
+        return resp
     finally:
         pdf.close()
+
+
+@router.post("/convert-pdf")
+async def convert_pdf_endpoint(
+    request: Request,
+    file: UploadFile = File(..., description="PDF file containing exam sheets"),
+    scale: float = Form(2.0),
+    output_dir: Optional[str] = Form(None),
+    mode: str = Form("base64"),
+    current_key: KeyInfo = Depends(get_current_key),
+):
+    """
+    Streams an uploaded PDF document to temp disk (up to MAX_PDF_UPLOAD_MB / MAX_PDF_PAGES)
+    and renders each page as JPEG images (base64 inline, local dir, or disk-staged session mode).
+    """
+    rate_limiter.check_rate_limit(current_key.key_id, current_key.rate_limit_rpm)
+    ext = Path(file.filename or "").suffix.lower()
+    if ext != ".pdf":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file format '{ext}'. Expected a .pdf document.",
+        )
+
+    mode_norm = (mode or "base64").strip().lower()
+    if mode_norm not in ("base64", "staged"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid mode '{mode}'. Expected 'base64' or 'staged'.",
+        )
+
+    settings.TEMP_DIR.mkdir(parents=True, exist_ok=True)
+    max_pdf_bytes = settings.MAX_PDF_UPLOAD_MB * 1024 * 1024
+    temp_pdf_path: Optional[Path] = None
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=str(settings.TEMP_DIR),
+            prefix="upload_pdf_",
+            suffix=".pdf",
+            delete=False,
+        ) as tmp_fp:
+            temp_pdf_path = Path(tmp_fp.name)
+            total_bytes = 0
+            checked_magic = False
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_pdf_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Uploaded file exceeds {settings.MAX_PDF_UPLOAD_MB}MB PDF limit.",
+                    )
+                if not checked_magic:
+                    stripped = chunk.lstrip()
+                    if stripped:
+                        if not stripped.startswith(b"%PDF-"):
+                            raise HTTPException(
+                                status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="Uploaded file is empty or is not a valid PDF.",
+                            )
+                        checked_magic = True
+                tmp_fp.write(chunk)
+
+        if total_bytes < 10 or not checked_magic:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded file is empty, exceeds limit, or is not a valid PDF.",
+            )
+
+        return await run_in_threadpool(
+            _render_pdf_on_disk,
+            temp_pdf_path,
+            file.filename or "sheet.pdf",
+            scale,
+            output_dir,
+            mode_norm,
+        )
+    finally:
+        if temp_pdf_path is not None:
+            try:
+                temp_pdf_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+@router.get("/pdf-sessions/{session_id}/{filename}")
+async def get_staged_pdf_page(
+    session_id: str,
+    filename: str,
+    current_key: KeyInfo = Depends(get_current_key),
+):
+    """Serves a disk-staged PDF page JPEG preview for authenticated UI clients."""
+    target = _resolve_staged_pdf_file(session_id, filename)
+    return FileResponse(str(target), media_type="image/jpeg")
+
+
+@router.post("/predict-staged")
+async def predict_staged_v2(
+    request: Request,
+    session_id: str = Form(...),
+    filename: str = Form(...),
+    subject_code_declared: Optional[str] = Form(None),
+    extract_total_marks: bool = Form(True),
+    extract_question_marks: bool = Form(False),
+    phase: Optional[str] = Form("full"),
+    enable_m7_rules: Optional[bool] = Form(None),
+    enable_page_localiser: Optional[bool] = Form(None),
+    current_key: KeyInfo = Depends(get_current_key),
+):
+    """Zero-copy OCR v2 prediction endpoint reading directly from disk-staged PDF session JPEG."""
+    if not extract_question_marks and request.query_params.get("extract_question_marks", "").lower() in ("true", "1"):
+        extract_question_marks = True
+    rate_limiter.check_rate_limit(current_key.key_id, current_key.rate_limit_rpm)
+    target = _resolve_staged_pdf_file(session_id, filename)
+    content = await run_in_threadpool(target.read_bytes)
+    pipeline = get_pipeline()
+    return await _run_predict_bytes_async(
+        content=content,
+        filename=filename,
+        pipeline=pipeline,
+        content_type="image/jpeg",
+        current_key=current_key,
+        extract_total_marks=extract_total_marks,
+        extract_question_marks=extract_question_marks,
+        phase=phase,
+        enable_m7_rules=enable_m7_rules,
+        enable_page_localiser=enable_page_localiser,
+        subject_code_declared=subject_code_declared,
+    )
 
 
 # ==============================================================================

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ExamScan Desktop — Exam Marks &amp; CO Verification Portal</title>
-  <link rel="stylesheet" href="styles.css?v=2.5.0" />
+  <link rel="stylesheet" href="styles.css?v=2.6.0" />
 </head>
 <body class="bg-slate-50">
   <!-- Top Navigation Bar (MERN Navbar style) -->
@@ -23,7 +23,7 @@
         <div class="brand-info">
           <div class="brand-name-row">
             <span class="brand-title-dark">ExamScan</span><span class="brand-title-indigo">Desktop</span>
-            <span class="brand-version-badge font-mono">v2.5.0</span>
+            <span class="brand-version-badge font-mono">v2.6.0</span>
           </div>
           <span class="brand-subtitle">Offline OCR v2 Teacher Verification Portal</span>
         </div>
@@ -321,15 +321,19 @@
       <!-- Diagnostic Alerts (Consensus / Duplicates / Roster) -->
       <div class="alert-container no-print" id="alertContainer"></div>
 
-      <!-- 4-Card Aggregate Metrics Grid -->
-      <div class="metric-cards-4 no-print">
+      <!-- 5-Card Aggregate Metrics Grid (Total / Verified / Alright / Needs Review / Rescan) -->
+      <div class="metric-cards-4 metric-cards-5 no-print">
         <button class="metric-card active" data-filter="ALL">
           <span class="metric-label text-slate">Total Sheets</span>
           <span class="metric-num text-slate-900" id="countTotal">0</span>
         </button>
-        <button class="metric-card" data-filter="OK">
-          <span class="metric-label text-emerald">Verified (OK)</span>
-          <span class="metric-num text-emerald" id="countOk">0</span>
+        <button class="metric-card" data-filter="VERIFIED">
+          <span class="metric-label text-verified">Verified</span>
+          <span class="metric-num text-verified" id="countVerified">0</span>
+        </button>
+        <button class="metric-card" data-filter="ALRIGHT">
+          <span class="metric-label text-teal">Alright</span>
+          <span class="metric-num text-teal" id="countAlright">0</span>
         </button>
         <button class="metric-card" data-filter="CHECK">
           <span class="metric-label text-amber">Needs Review</span>
@@ -388,6 +392,9 @@
           <!-- Populated dynamically with CO1..CO5 boxes -->
         </div>
 
+        <!-- Optional Consolidated Direct / Indirect / PO Attainment Summary Strip -->
+        <div id="coPoSummaryStrip" class="co-po-summary-strip" style="display: none;"></div>
+
         <!-- Expandable Detailed Breakdown & Inline Quick Edits -->
         <div id="coTableWrap" class="co-table-wrap" style="display: none;">
           <div id="coParamsGroup" class="co-params-bar no-print">
@@ -432,7 +439,8 @@
         <div class="table-toolbar no-print">
           <div class="filter-chips">
             <button class="chip-btn active" data-filter="ALL">All (<span id="chipAllCount">0</span>)</button>
-            <button class="chip-btn" data-filter="OK">Verified (<span id="chipOkCount">0</span>)</button>
+            <button class="chip-btn" data-filter="VERIFIED">Verified (<span id="chipVerifiedCount">0</span>)</button>
+            <button class="chip-btn" data-filter="ALRIGHT">Alright (<span id="chipAlrightCount">0</span>)</button>
             <button class="chip-btn" data-filter="CHECK">Needs Review (<span id="chipCheckCount">0</span>)</button>
             <button class="chip-btn" data-filter="RESCAN">Rescan (<span id="chipRescanCount">0</span>)</button>
           </div>
@@ -469,41 +477,118 @@
   </main>
 
   <!-- ========================================== -->
-  <!-- MODAL: CO ATTAINMENT SETTINGS (MERN STYLE) -->
+  <!-- MODAL: CO ATTAINMENT SETTINGS (MERN + MFCS) -->
   <!-- ========================================== -->
   <div id="coSettingsModal" class="modal-overlay no-print" style="display: none;">
-    <div class="modal-dialog modal-dialog-md">
+    <div class="modal-dialog modal-dialog-md modal-dialog-lg">
       <div class="modal-header">
         <div class="modal-title-group">
-          <h3>CO Attainment Parameters</h3>
-          <span class="text-muted" style="font-size: 0.78rem;">Configure Max Marks (T), Thresholds, and Question &rarr; CO mapping</span>
+          <h3>CO, Indirect &amp; PO/PSO Attainment Settings</h3>
+          <span class="text-muted" style="font-size: 0.78rem;">Configure Max Marks (T), CO Mapping, PO/PSO Matrix &amp; Indirect Survey Blend</span>
         </div>
         <button class="btn-close" id="btnCloseCoSettings">&times;</button>
       </div>
-      <div class="modal-body" style="display:block; padding:1.25rem; overflow-y:auto;">
-        <div class="co-modal-grid">
-          <div class="form-group">
-            <label class="label-caps" for="modalCoMaxMarks">Default Max Marks (T)</label>
-            <input type="number" id="modalCoMaxMarks" class="form-input form-input-slate mono" min="1" max="100" step="0.5" value="14" />
-            <span class="field-hint">Applies to all questions or set individually below</span>
+      <div class="co-modal-tabs" role="tablist">
+        <button type="button" class="co-tab-btn active" data-cotab="questions">Questions &amp; Thresholds</button>
+        <button type="button" class="co-tab-btn" data-cotab="matrix">PO / PSO Matrix</button>
+        <button type="button" class="co-tab-btn" data-cotab="indirect">Indirect Survey &amp; Blend</button>
+      </div>
+      <div class="modal-body" style="display:block; padding:1.1rem 1.25rem; overflow-y:auto;">
+        <!-- Tab 1: Questions & Thresholds -->
+        <div id="coTabQuestions" class="co-tab-panel active">
+          <div class="co-modal-grid">
+            <div class="form-group">
+              <label class="label-caps" for="modalCoMaxMarks">Default Max Marks (T)</label>
+              <input type="number" id="modalCoMaxMarks" class="form-input form-input-slate mono" min="1" max="100" step="0.5" value="14" />
+              <span class="field-hint">Applies to all questions or set individually below</span>
+            </div>
+            <div class="form-group">
+              <label class="label-caps" for="modalCoL3Pct">Level 3 Threshold (&gt;%)</label>
+              <input type="number" id="modalCoL3Pct" class="form-input form-input-slate mono" min="1" max="100" step="1" value="65" />
+              <span class="field-hint">Default: &gt; 65% yields Attainment Level 3</span>
+            </div>
+            <div class="form-group">
+              <label class="label-caps" for="modalCoL2Pct">Level 2 Threshold (&ge;%)</label>
+              <input type="number" id="modalCoL2Pct" class="form-input form-input-slate mono" min="0" max="100" step="1" value="50" />
+              <span class="field-hint">Default: &ge; 50% yields Level 2; below yields Level 1</span>
+            </div>
           </div>
-          <div class="form-group">
-            <label class="label-caps" for="modalCoL3Pct">Level 3 Threshold (&gt;%)</label>
-            <input type="number" id="modalCoL3Pct" class="form-input form-input-slate mono" min="1" max="100" step="1" value="65" />
-            <span class="field-hint">Default: &gt; 65% yields Attainment Level 3</span>
-          </div>
-          <div class="form-group">
-            <label class="label-caps" for="modalCoL2Pct">Level 2 Threshold (&ge;%)</label>
-            <input type="number" id="modalCoL2Pct" class="form-input form-input-slate mono" min="0" max="100" step="1" value="50" />
-            <span class="field-hint">Default: &ge; 50% yields Level 2; below yields Level 1</span>
+          <div class="co-modal-map-section">
+            <div class="flex-between mb-2">
+              <label class="label-caps" style="margin-bottom:0;">Question to Course Outcome &amp; Per-Q Max Marks</label>
+              <button type="button" id="btnResetCoDefaults" class="link-btn" style="font-size:0.75rem;">Reset 1:1 Defaults</button>
+            </div>
+            <div id="coModalQuestionsGrid" class="co-modal-q-grid"></div>
           </div>
         </div>
-        <div class="co-modal-map-section">
-          <div class="flex-between mb-2">
-            <label class="label-caps" style="margin-bottom:0;">Question to Course Outcome &amp; Per-Q Max Marks</label>
-            <button type="button" id="btnResetCoDefaults" class="link-btn" style="font-size:0.75rem;">Reset 1:1 Defaults</button>
+
+        <!-- Tab 2: PO / PSO Matrix -->
+        <div id="coTabMatrix" class="co-tab-panel" style="display:none;">
+          <div class="flex-between mb-2" style="gap:0.75rem; flex-wrap:wrap;">
+            <div>
+              <strong style="font-size:0.86rem; color:#0f172a;">CO &times; PO1–PO12 &amp; PSO1–PSO3 Correlation Matrix</strong>
+              <div class="field-hint">Click cells to cycle correlation level: <strong>—</strong> (none), <strong>1</strong> (Low), <strong>2</strong> (Medium), <strong>3</strong> (High)</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:0.5rem;">
+              <span class="badge badge-indigo font-mono" id="modalOverallCourseAtBadge">Course AT: --</span>
+              <button type="button" id="btnClearPoMatrix" class="btn btn-secondary btn-sm">Clear Matrix</button>
+            </div>
           </div>
-          <div id="coModalQuestionsGrid" class="co-modal-q-grid"></div>
+          <div class="po-matrix-scroll">
+            <table class="po-matrix-table" id="poMatrixTable">
+              <thead id="poMatrixHead"></thead>
+              <tbody id="poMatrixBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab 3: Indirect Survey & Optional Secondary Exam Blend -->
+        <div id="coTabIndirect" class="co-tab-panel" style="display:none;">
+          <div class="co-modal-map-section mb-2">
+            <div class="flex-between mb-2">
+              <label style="display:flex; align-items:center; gap:0.45rem; font-weight:700; font-size:0.85rem; color:#0f172a; cursor:pointer;">
+                <input type="checkbox" id="chkEnableIndirect" />
+                Include Indirect CO Survey Blend
+              </label>
+              <div style="display:flex; align-items:center; gap:0.5rem;">
+                <button type="button" id="btnUploadIndirectCsv" class="btn btn-secondary btn-sm">Upload Survey CSV</button>
+                <input type="file" id="inputIndirectCsvFile" accept=".csv,text/csv" style="display:none;" />
+              </div>
+            </div>
+            <div class="co-blend-weights-row">
+              <label class="co-param">
+                <span>Direct Weight (%)</span>
+                <input type="number" id="modalDirectWeightPct" class="form-input mono co-param-input" min="0" max="100" step="5" value="80" />
+              </label>
+              <span class="text-muted font-mono" id="modalIndirectWeightLabel" style="font-size:0.78rem;">Indirect Weight: 20%</span>
+              <span class="text-muted" id="modalSurveyRowsStatus" style="font-size:0.76rem;">No survey CSV loaded (manual inputs below)</span>
+            </div>
+            <div class="co-indirect-grid mt-2" id="modalIndirectCoGrid"></div>
+          </div>
+
+          <div class="co-modal-map-section">
+            <div class="flex-between mb-2">
+              <label style="display:flex; align-items:center; gap:0.45rem; font-weight:700; font-size:0.85rem; color:#0f172a; cursor:pointer;">
+                <input type="checkbox" id="chkEnableSecondaryCo" />
+                Blend Secondary / Internal Exam COs (Optional)
+              </label>
+              <div style="display:flex; align-items:center; gap:0.5rem;">
+                <button type="button" id="btnUploadSecondaryCoCsv" class="btn btn-secondary btn-sm">Import CO CSV</button>
+                <input type="file" id="inputSecondaryCoCsvFile" accept=".csv,text/csv" style="display:none;" />
+              </div>
+            </div>
+            <div class="co-blend-weights-row">
+              <label class="co-param">
+                <span>Label</span>
+                <input type="text" id="modalSecondaryLabel" class="form-input" value="Internal Exam" style="width:130px; padding:4px 8px;" />
+              </label>
+              <label class="co-param">
+                <span>Internal Weight (%)</span>
+                <input type="number" id="modalSecondaryWeightPct" class="form-input mono co-param-input" min="0" max="100" step="5" value="30" />
+              </label>
+            </div>
+            <div class="co-indirect-grid mt-2" id="modalSecondaryCoGrid"></div>
+          </div>
         </div>
       </div>
       <div class="modal-footer">
@@ -752,6 +837,6 @@
   <!-- Notification Toast Container -->
   <div id="toastContainer" class="toast-container no-print"></div>
 
-  <script src="app.js?v=2.5.0"></script>
+  <script src="app.js?v=2.6.0"></script>
 </body>
 </html>

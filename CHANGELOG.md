@@ -2,6 +2,23 @@
 
 All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
 
+## [2.6.0] - 2026-12-02 (MFCS CO/PO Attainment, Strict Status, Sorting & Streaming PDF Speed)
+
+### Added & Fixed
+- **Strict `Verified` vs Auto-Clean `Alright` Status System (`frontend/`)**:
+  - Split review status cleanly across 5 Review metric cards (`Total`, `Verified`, `Alright`, `Needs Review`, `Rescan`), filter chips, Review table badges, Inspector indicator, and `Marks XLSX` / `Marks PDF` exports via `getSheetDisplayStatus()`.
+  - Only Inspector **Save & Next** / **Save & Next Flagged** (`commitInspectorChanges`) sets `verified_by_user = true` (**`Verified`**); clean OCR sheets show **`Alright`** and inline Review table edits keep/set **`Alright`** (or **`Check`** if invalid) without auto-promoting to **`Verified`**.
+- **Default Natural Ascending Enrolment Sort (`frontend/app.js`)**:
+  - Defaulted `sortBy` to ascending natural enrolment order (`compareSheetsByEnrolment`) on batch load/reset and sorted `Marks CSV`, `Marks XLSX`, `Marks PDF`, `Cover Sheets PDF`, `Detailed CO`, `Summary CO`, `CO PDF`, and `CO CSV` exports uniformly.
+- **Instant "Save & Next" & Debounced History Saves (`frontend/app.js`)**:
+  - Advances to the next Inspector sheet immediately, patches only the edited table row + counters on `requestAnimationFrame`, debounces `/v2/history` snapshots (`scheduleSaveBatchToHistory(1500)`), and flushes pending saves cleanly on modal close, Home, New Batch, Exit App, Exports, and `beforeunload`.
+- **Faster Parallel OCR & `200 MB` Streaming PDF Pipeline (`app/config.py`, `app/routers_v2.py`, `ocr_v2/`, `docs/API.md`, `frontend/app.js`)**:
+  - Moved `/v2/predict`, `/v2/batch`, `/v2/predict-staged`, and `/v2/convert-pdf` CPU work into `run_in_threadpool`, added thread locks on ONNX singleton & table template caches, tuned default `ORT_THREADS=2` when `WORKERS > 1`, amortized GC/heap trimming every 10 sheets, and bumped frontend worker concurrency to `2–4`.
+  - Streamed `/v2/convert-pdf` in 1 MB chunks to temp disk (supporting `MAX_PDF_UPLOAD_MB=200` / `MAX_PDF_PAGES=250`) and added `mode="staged"` (`GET /v2/pdf-sessions/{session_id}/{filename}`, `POST /v2/predict-staged`) for zero-copy PDF scanning without browser base64 bloat.
+- **MFCS CO, Indirect Survey & PO/PSO Attainment Suite (`frontend/`)**:
+  - Upgraded `#coSettingsModal` with tabs for `Questions & Thresholds`, interactive `5 × 15` `CO × PO1–PO12, PSO1–PSO3` Matrix (`—/1/2/3`), and `Indirect Survey & Blend` (Likert CSV upload + optional Secondary/Internal Exam CO blend + Direct/Indirect weighting).
+  - Upgraded `CO XLSX` export with `Detailed CO Attainment` `Class Average` formulas, consolidated **`CO-PO & PSO Attainment`** tab referencing exact unrounded Overall Course Attainment (`$H$10`), optional **`Indirect Survey`** tab, and Duplicate Enrolment export guard.
+
 ## [2.5.0] - 2026-12-01 (XAMPP-Style Control Panel & Permanent Auto-Updater Fix)
 
 ### Added & Fixed
