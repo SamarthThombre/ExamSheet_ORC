@@ -204,15 +204,17 @@ def test_predict_schema_semantics(client, sample_jpeg_bytes):
     assert "rescan_recommended" in data["alignment"]
 
 
-def test_legacy_predict_unaffected(client):
+def test_legacy_predict_unaffected(client, sample_jpeg_bytes):
     """Ensures legacy /predict returns 410 unless ENABLE_LEGACY=true."""
     test_img_path = PROJECT_ROOT / "data" / "raw" / "images" / "page_000001.png"
-    with open(test_img_path, "rb") as f:
-        resp = client.post(
-            "/predict",
-            files={"file": (test_img_path.name, f, "image/png")},
-        )
     if os.environ.get("ENABLE_LEGACY", "").lower() == "true":
+        if not test_img_path.exists():
+            pytest.skip(f"Sample image {test_img_path} not found")
+        with open(test_img_path, "rb") as f:
+            resp = client.post(
+                "/predict",
+                files={"file": (test_img_path.name, f, "image/png")},
+            )
         assert resp.status_code == 200
         data = resp.json()
         assert data["success"] is True
@@ -220,6 +222,12 @@ def test_legacy_predict_unaffected(client):
         assert data["result"]["subject_code"] == "CT10718"
         assert data["result"]["total_marks_corrected"] == 54
     else:
+        file_tuple = (
+            (test_img_path.name, test_img_path.read_bytes(), "image/png")
+            if test_img_path.exists()
+            else ("page_000001.jpg", sample_jpeg_bytes, "image/jpeg")
+        )
+        resp = client.post("/predict", files={"file": file_tuple})
         assert resp.status_code == 410
 
 
