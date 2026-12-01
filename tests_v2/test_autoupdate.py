@@ -307,3 +307,119 @@ def test_api_system_exit_respects_active_jobs_and_invokes_callback(tmp_path, mon
         assert r_clean.json()["exiting"] is True
 
 
+def test_upgrade_helper_flags_never_use_detached_process(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    installer = tmp_path / "ExamScanSetup-2.5.1.exe"
+    installer.write_bytes(b"INSTALLER-EXE-BYTES")
+    good_sha = hashlib.sha256(installer.read_bytes()).hexdigest()
+
+    flags = updater.get_windows_upgrade_creationflags()
+    detached_bit = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    assert (flags & detached_bit) == 0, "DETACHED_PROCESS causes powershell.exe -File to exit prematurely!"
+    assert (flags & create_no_window) == create_no_window
+    assert (flags & create_new_group) == create_new_group
+
+    # Verify build_upgrade_helper_script writes Inno /LOG=, -WorkingDirectory, and result log
+    script_txt = updater.build_upgrade_helper_script(
+        installer_path=installer,
+        wait_pid=99999,
+        relaunch_exe=tmp_path / "app" / "examscan_ocr.exe",
+        log_path=tmp_path / "install.log",
+    )
+    assert "/LOG=" in script_txt
+    assert "last_upgrade_result.txt" in script_txt
+    assert "-WorkingDirectory" in script_txt
+    assert "Get-Process -Name 'examscan_ocr'" in script_txt
+
+    # Mock Popen when on Windows to confirm DEVNULL stdio & creationflags passed
+    popen_calls = []
+
+    def fake_popen(cmd, **kwargs):
+        popen_calls.append((cmd, kwargs))
+        return object()
+
+    monkeypatch.setattr(updater, "_query_local_json", lambda *a, **k: {"current_version": "2.5.0", "active_jobs": 0})
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    res = updater.trigger_safe_self_upgrade(
+        installer_path=installer,
+        api_base_url="http://127.0.0.1:8000",
+        api_key=ADMIN_DEFAULT_KEY,
+        expected_sha256=good_sha,
+        relaunch_exe=tmp_path / "examscan_ocr.exe",
+        dry_run=False,
+    )
+    assert len(popen_calls) == 1
+    cmd, kw = popen_calls[0]
+    assert "powershell.exe" in cmd[0].lower()
+    assert kw["stdin"] is subprocess.DEVNULL
+    assert kw["stdout"] is subprocess.DEVNULL
+    assert kw["stderr"] is subprocess.DEVNULL
+    assert kw["creationflags"] == flags
+    assert kw["close_fds"] is True
+    Path(res["helper_script"]).unlink(missing_ok=True)
+
+
+def test_windows_windowless_parent_powershell_spawn_survives_exit(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform != "win32":
+        pytest.skip("Windows-only pythonw.exe windowless spawn integration test")
+
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.is_file():
+        found = shutil.which("pythonw.exe")
+        pythonw = Path(found) if found else None
+    if not pythonw or not pythonw.is_file():
+        pytest.skip("pythonw.exe unavailable in test Python environment")
+
+    marker = tmp_path / "spawn_survived.txt"
+    ps_script = tmp_path / "child_check.ps1"
+    ps_script.write_text(
+        f"Start-Sleep -Milliseconds 300\nSet-Content -LiteralPath '{marker}' -Value 'PS_SURVIVED_OK' -Encoding UTF8\n",
+        encoding="utf-8",
+    )
+
+    flags = updater.get_windows_upgrade_creationflags()
+    parent_py = tmp_path / "windowless_parent.py"
+    parent_py.write_text(
+        f"""
+import os, subprocess
+subprocess.Popen(
+    ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', r'{ps_script}'],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    creationflags={flags},
+    close_fds=True,
+)
+os._exit(0)
+""",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.Popen([str(pythonw), str(parent_py)])
+    rc = proc.wait(timeout=10)
+    assert rc == 0
+
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and not marker.exists():
+        time.sleep(0.15)
+
+    assert marker.is_file(), "PowerShell child exited prematurely under pythonw parent!"
+    assert "PS_SURVIVED_OK" in marker.read_text(encoding="utf-8")
+
+
+

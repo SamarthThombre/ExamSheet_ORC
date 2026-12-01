@@ -60,6 +60,7 @@ CMD_VIEW_LOG = 1003
 CMD_STOP_SERVER = 1004
 CMD_CHECK_UPDATES = 1005
 CMD_INSTALL_UPDATE = 1006
+CMD_SHOW_PANEL = 1007
 
 
 if sys_is_win:
@@ -154,6 +155,7 @@ class WindowsTrayApp:
         on_check_updates: Optional[Callable[[], None]] = None,
         on_install_update: Optional[Callable[[], None]] = None,
         update_label_fn: Optional[Callable[[], Optional[str]]] = None,
+        on_show_panel: Optional[Callable[[], None]] = None,
     ):
         self.ui_url = ui_url
         self.port = port
@@ -164,6 +166,7 @@ class WindowsTrayApp:
         self.on_check_updates = on_check_updates
         self.on_install_update = on_install_update
         self.update_label_fn = update_label_fn
+        self.on_show_panel = on_show_panel
         self._hwnd: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
         self._nid = None
@@ -211,6 +214,8 @@ class WindowsTrayApp:
         if not menu:
             return
         try:
+            if self.on_show_panel:
+                user32.AppendMenuW(menu, MF_STRING, CMD_SHOW_PANEL, "Show Control Panel")
             user32.AppendMenuW(menu, MF_STRING, CMD_OPEN_PORTAL, f"Open ExamScan Portal (:{self.port})")
             user32.AppendMenuW(menu, MF_STRING, CMD_SERVER_STATUS, "Server Status...")
             if self.log_path:
@@ -221,7 +226,7 @@ class WindowsTrayApp:
             if self.on_check_updates:
                 user32.AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATES, "Check for Updates...")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-            user32.AppendMenuW(menu, MF_STRING, CMD_STOP_SERVER, "Safely Stop ExamScan")
+            user32.AppendMenuW(menu, MF_STRING, CMD_STOP_SERVER, "Exit ExamScan")
 
             pt = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(pt))
@@ -235,7 +240,9 @@ class WindowsTrayApp:
                 hwnd,
                 None,
             )
-            if cmd == CMD_OPEN_PORTAL:
+            if cmd == CMD_SHOW_PANEL and self.on_show_panel:
+                self.on_show_panel()
+            elif cmd == CMD_OPEN_PORTAL:
                 webbrowser.open(self.ui_url)
             elif cmd == CMD_SERVER_STATUS:
                 status_text = self.status_fn()
@@ -278,7 +285,10 @@ class WindowsTrayApp:
             def wnd_proc(hwnd, msg, wparam, lparam):
                 if msg == WM_TRAYICON:
                     if lparam in (WM_LBUTTONDBLCLK, WM_LBUTTONUP):
-                        webbrowser.open(self.ui_url)
+                        if self.on_show_panel:
+                            self.on_show_panel()
+                        else:
+                            webbrowser.open(self.ui_url)
                         return 0
                     if lparam == WM_RBUTTONUP:
                         self._show_context_menu(hwnd)

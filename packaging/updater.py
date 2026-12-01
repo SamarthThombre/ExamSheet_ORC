@@ -351,29 +351,51 @@ def _query_local_json(url: str, headers: Optional[dict[str, str]] = None, method
         return json.loads(resp.read().decode("utf-8"))
 
 
+def get_windows_upgrade_creationflags() -> int:
+    """
+    Use CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP instead of DETACHED_PROCESS.
+    Combining DETACHED_PROCESS causes powershell.exe -File to exit immediately (rc=0) on Windows.
+    """
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+    )
+
+
 def build_upgrade_helper_script(
     installer_path: Path,
     wait_pid: int,
     relaunch_exe: Optional[Path] = None,
+    log_path: Optional[Path] = None,
 ) -> str:
-    """Builds a detached PowerShell upgrade script that waits for exit, installs silently, and relaunches."""
+    """Builds a hidden PowerShell upgrade script that waits for all processes to unlock, installs silently with logging, and relaunches."""
     inst_escaped = str(installer_path).replace("'", "''")
+    resolved_log = log_path or (get_updates_dir() / "last_install.log")
+    resolved_result = resolved_log.parent / "last_upgrade_result.txt"
+    log_escaped = str(resolved_log).replace("'", "''")
+    res_escaped = str(resolved_result).replace("'", "''")
+
     relaunch_block = ""
     if relaunch_exe is not None:
         exe_escaped = str(relaunch_exe).replace("'", "''")
+        exe_dir_escaped = str(relaunch_exe.parent).replace("'", "''")
         relaunch_block = f"""
-if (Test-Path '{exe_escaped}') {{
-  Start-Process -FilePath '{exe_escaped}'
-}}
+  if ($proc -and $proc.ExitCode -eq 0 -and (Test-Path '{exe_escaped}')) {{
+    Start-Process -FilePath '{exe_escaped}' -WorkingDirectory '{exe_dir_escaped}'
+  }}
 """
     return f"""$ErrorActionPreference = 'SilentlyContinue'
 $targetPid = {int(wait_pid)}
 for ($i = 0; $i -lt 60; $i++) {{
   $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
-  if (-not $p) {{ break }}
+  $workers = Get-Process -Name 'examscan_ocr' -ErrorAction SilentlyContinue
+  if (-not $p -and -not $workers) {{ break }}
   Start-Sleep -Milliseconds 500
 }}
-$proc = Start-Process -FilePath '{inst_escaped}' -ArgumentList '/SILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
+Start-Sleep -Milliseconds 400
+$logArg = '/LOG=' + '{log_escaped}'
+$proc = Start-Process -FilePath '{inst_escaped}' -ArgumentList '/SILENT','/NORESTART','/SUPPRESSMSGBOXES',$logArg -Wait -PassThru
+$exitCode = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}
+Set-Content -LiteralPath '{res_escaped}' -Value ("EXIT=" + $exitCode + " AT=" + [DateTime]::UtcNow.ToString('o')) -Encoding UTF8
 {relaunch_block}
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 """
@@ -388,16 +410,24 @@ def trigger_safe_self_upgrade(
     relaunch_exe: Optional[Path] = None,
     request_stop_fn: Optional[Callable[[], None]] = None,
     dry_run: bool = False,
+    log_path: Optional[Path] = None,
 ) -> dict[str, Any]:
     """
     Safely drains active jobs, stops the running server so DB/ONNX files unlock,
     and spawns the silent installer upgrade + relaunch helper.
     """
     base = api_base_url.rstrip("/")
-    status_info = _query_local_json(f"{base}/v2/system/update-status", timeout=3.0)
-    active_jobs = int(status_info.get("active_jobs", 0))
-    if active_jobs > 0:
-        raise RuntimeError(f"Cannot install update while {active_jobs} OCR job(s) are active.")
+    try:
+        status_info = _query_local_json(f"{base}/v2/system/update-status", timeout=3.0)
+        active_jobs = int(status_info.get("active_jobs", 0))
+        if active_jobs > 0:
+            raise RuntimeError(f"Cannot install update while {active_jobs} OCR job(s) are active.")
+        cur_ver = str(status_info.get("current_version") or "0.0.0")
+    except RuntimeError:
+        raise
+    except Exception:
+        # Allow upgrade when supervisor already drained/stopped the local worker cleanly
+        cur_ver = str(load_status().get("current_version") or "0.0.0")
 
     if not installer_path.is_file():
         raise FileNotFoundError(f"Verified installer not found: {installer_path}")
@@ -407,14 +437,16 @@ def trigger_safe_self_upgrade(
         if actual != expected_sha256.strip().lower():
             raise ValueError("Installer SHA-256 check failed immediately prior to execution.")
 
-    status = load_status(str(status_info.get("current_version") or "0.0.0"))
+    status = load_status(cur_ver)
     status.update({"download_state": "installing", "error": None})
     save_status(status)
 
+    resolved_log = log_path or (get_updates_dir() / "last_install.log")
     script_text = build_upgrade_helper_script(
         installer_path=installer_path,
         wait_pid=pid if pid is not None else os.getpid(),
         relaunch_exe=relaunch_exe,
+        log_path=resolved_log,
     )
     helper_path = Path(tempfile.gettempdir()) / f"examscan_upgrade_{os.getpid()}.ps1"
     helper_path.write_text(script_text, encoding="utf-8")
@@ -431,7 +463,7 @@ def trigger_safe_self_upgrade(
         pass
 
     if not dry_run and os.name == "nt":
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+        creationflags = get_windows_upgrade_creationflags()
         subprocess.Popen(
             [
                 "powershell.exe",
@@ -443,6 +475,9 @@ def trigger_safe_self_upgrade(
                 "-File",
                 str(helper_path),
             ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             creationflags=creationflags,
             close_fds=True,
         )
@@ -450,7 +485,12 @@ def trigger_safe_self_upgrade(
     if request_stop_fn is not None:
         request_stop_fn()
 
-    return {"launched": not dry_run, "helper_script": str(helper_path), "installer_path": str(installer_path)}
+    return {
+        "launched": not dry_run,
+        "helper_script": str(helper_path),
+        "installer_path": str(installer_path),
+        "install_log": str(resolved_log),
+    }
 
 
 def process_pending_update_command(

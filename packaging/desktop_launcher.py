@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import multiprocessing
 import os
@@ -13,6 +14,7 @@ import time
 import urllib.request
 import webbrowser
 from pathlib import Path
+from typing import Mapping, Optional, Sequence
 
 
 def _build_loading_html(ui_url: str, health_url: str) -> str:
@@ -208,18 +210,47 @@ def _load_updater_mod():
     return _load_packaging_module("examscan_updater", "updater.py")
 
 
-def main() -> None:
+def _load_control_panel_mod():
+    return _load_packaging_module("examscan_control_panel", "control_panel.py")
+
+
+def parse_launch_args(
+    argv: Optional[Sequence[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> tuple[str, argparse.Namespace]:
+    """
+    Determines launch mode ('gui' vs 'server') and parsed CLI options.
+    Falls back cleanly to 'server' when --server, EXAMSCAN_NO_GUI=1, or EXAMSCAN_NO_TRAY=1.
+    """
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--server", action="store_true")
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--no-tray", action="store_true")
+    parser.add_argument("--no-autostart", action="store_true")
+    parser.add_argument("--minimized", action="store_true")
+    opts, _ = parser.parse_known_args(list(argv) if argv is not None else None)
+
+    e = env if env is not None else os.environ
+    no_gui_env = str(e.get("EXAMSCAN_NO_GUI", "")).lower() in {"1", "true", "yes"}
+    no_tray_env = str(e.get("EXAMSCAN_NO_TRAY", "")).lower() in {"1", "true", "yes"}
+    mode = "server" if (opts.server or no_gui_env or no_tray_env) else "gui"
+    return mode, opts
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
     multiprocessing.freeze_support()
 
     log_path = _get_desktop_log_path()
     _configure_headless_stdio(log_path)
 
-    print("[1/4] Starting ExamScan OCR Desktop...", flush=True)
-
     # Ensure working directory is writable for logs/db when installed under Program Files or LocalAppData
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         os.chdir(exe_dir)
+
+    mode, opts = parse_launch_args(argv=argv)
 
     # Production desktop defaults (only set if caller hasn't overridden them)
     os.environ.setdefault("ENABLE_UI", "true")
@@ -227,9 +258,42 @@ def main() -> None:
     os.environ.setdefault("HOST", "127.0.0.1")
     os.environ.setdefault("PORT", "8000")
 
-    host = os.environ["HOST"]
-    base_port = int(os.environ["PORT"])
-    no_browser = os.environ.get("EXAMSCAN_NO_BROWSER", "").lower() in {"1", "true", "yes"}
+    host = opts.host or os.environ["HOST"]
+    base_port = int(opts.port) if opts.port else int(os.environ["PORT"])
+    os.environ["HOST"] = host
+    os.environ["PORT"] = str(base_port)
+
+    no_browser = bool(opts.no_browser) or (
+        os.environ.get("EXAMSCAN_NO_BROWSER", "").lower() in {"1", "true", "yes"}
+    )
+    if opts.no_tray:
+        os.environ["EXAMSCAN_NO_TRAY"] = "1"
+
+    if mode == "gui":
+        cp_mod = _load_control_panel_mod()
+        if cp_mod is not None:
+            acquired, mutex_handle = cp_mod.acquire_single_instance_mutex()
+            if not acquired:
+                cp_mod.focus_existing_panel()
+                already, running_port = _find_port_or_running_instance(host, base_port, span=11)
+                if already and not no_browser:
+                    webbrowser.open(f"http://{host}:{running_port}/ui/")
+                return
+            try:
+                panel = cp_mod.ExamScanControlPanel(
+                    host=host,
+                    base_port=base_port,
+                    log_path=log_path,
+                    auto_start=not bool(opts.no_autostart),
+                    auto_open_browser=not no_browser,
+                    start_minimized=bool(opts.minimized),
+                )
+                panel.run()
+            finally:
+                cp_mod.release_single_instance_mutex(mutex_handle)
+            return
+
+    print("[1/4] Starting ExamScan OCR Desktop...", flush=True)
 
     already_running, port = _find_port_or_running_instance(host, base_port, span=11)
     ui_url = f"http://{host}:{port}/ui/"

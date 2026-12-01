@@ -2,6 +2,16 @@
 
 All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
 
+## [2.5.0] - 2026-12-01 (XAMPP-Style Control Panel & Permanent Auto-Updater Fix)
+
+### Added & Fixed
+- **Permanent Auto-Updater Spawn Fix (`packaging/updater.py`, `packaging/ExamScanInstaller.iss`, `tests_v2/test_autoupdate.py`)**:
+  - Replaced `DETACHED_PROCESS` with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` + `DEVNULL` stdio in `trigger_safe_self_upgrade()` so hidden PowerShell upgrade helpers survive windowless GUI exit on Windows.
+  - Added Inno Setup `/LOG=.../updates/last_install.log`, worker + supervisor PID unlock wait, `-WorkingDirectory` relaunch, and `DirExistsWarning=no` in `ExamScanInstaller.iss`.
+- **XAMPP-Style Desktop Control Panel (`packaging/control_panel.py`, `packaging/desktop_launcher.py`, `packaging/win_tray.py`, `packaging/examscan.spec`)**:
+  - Added HiDPI `tkinter` supervisor window (`ExamScan OCR Control Panel`) displaying live `STOPPED / STARTING / RUNNING` status, portal URL, PID, active OCR jobs count, one-click `Start / Stop / Restart`, `Open Portal`, `Logs Folder`, `Check Updates / Release Notes / Update Now`, live tail console for `desktop_server.log`, `Hide to Tray`, and `[X]` / `Exit App` quit confirmation.
+  - Added Win32 single-instance mutex (`Local\ExamScanControlPanelMutex`), tray **Show Control Panel** restore, unified browser `Exit App` ↔ Control Panel IPC shutdown, and clean `--server` / `EXAMSCAN_NO_TRAY=1` headless mode for CI & CLI use.
+
 ## [2.4.0] - 2026-12-01 (Strict Inspector Status, Roster Editor, PDF Alignment & App Exit)
 
 ### Added & Fixed

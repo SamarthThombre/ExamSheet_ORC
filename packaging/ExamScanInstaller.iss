@@ -1,7 +1,7 @@
 ; Inno Setup 6 script for ExamScan OCR Desktop Edition
 
 #ifndef AppVersion
-  #define AppVersion "2.4.0"
+  #define AppVersion "2.5.0"
 #endif
 
 #define AppName "ExamScan OCR"
@@ -17,6 +17,7 @@ AppPublisher={#AppPublisher}
 DefaultDirName={localappdata}\ExamScan
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+DirExistsWarning=no
 PrivilegesRequired=lowest
 OutputDir=..\dist\installer
 OutputBaseFilename=ExamScanSetup-{#AppVersion}

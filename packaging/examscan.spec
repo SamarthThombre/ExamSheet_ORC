@@ -15,6 +15,7 @@ datas = [
     (str(ROOT / "packaging" / "examscan.ico"), "packaging"),
     (str(ROOT / "packaging" / "win_tray.py"), "packaging"),
     (str(ROOT / "packaging" / "updater.py"), "packaging"),
+    (str(ROOT / "packaging" / "control_panel.py"), "packaging"),
     # Production UI assets only (exclude dev labeler, test PDFs, serve.py)
     (str(ROOT / "frontend" / "index.html"), "frontend"),
     (str(ROOT / "frontend" / "app.js"), "frontend"),
@@ -48,6 +49,10 @@ hiddenimports = [
     "app.routers_admin",
     "pypdfium2",
     "pypdfium2_raw",
+    "tkinter",
+    "tkinter.ttk",
+    "tkinter.scrolledtext",
+    "tkinter.messagebox",
 ] + collect_submodules("onnxruntime")
 
 excludes = [
@@ -61,7 +66,6 @@ excludes = [
     "paddlex",
     "matplotlib",
     "scipy",
-    "tkinter",
     "pytest",
     "tests",
     "tests_v2",
