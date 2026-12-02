@@ -2,6 +2,14 @@
 
 All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
 
+## [2.6.1] - 2026-12-02 (Instant Control Panel & Tray Exit Fix)
+
+### Fixed
+- **Tkinter Queue-Drain Exit Hang & Fast Teardown (`packaging/control_panel.py`, `packaging/win_tray.py`, `packaging/desktop_launcher.py`, `tests_v2/test_control_panel.py`)**:
+  - Fixed `_drain_ui_queue` stopping early when `request_exit` set `_stop_event` before `stop_server` finished, which could orphan `"force_quit"` and leave `examscan_ocr.exe` hung in `root.mainloop()` after the worker terminated.
+  - Added `_begin_exiting()` to withdraw the Control Panel window and delete/stop the tray icon immediately on exit, tightened worker shutdown polling (`0.05s` step / `1.5s` terminate budget) inside a `try/finally` with a `2.5s` `"force_quit"` safety watchdog, and added clean `root.destroy()` on `mainloop()` exit.
+  - Prioritized `update_command.json` (`_consume_command_file`) ahead of `/health` polls in `_background_monitor_loop`, prevented hidden confirmation dialogs when exiting from a withdrawn tray state, added `PostThreadMessageW(WM_QUIT)` fallback in `WindowsTrayApp.stop()`, and reduced `--supervised` keep-alive exit watchdog to `1.0s`.
+
 ## [2.6.0] - 2026-12-02 (MFCS CO/PO Attainment, Strict Status, Sorting & Streaming PDF Speed)
 
 ### Added & Fixed

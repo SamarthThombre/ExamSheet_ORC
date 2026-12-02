@@ -360,7 +360,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 pass
 
         def _force_exit_watchdog() -> None:
-            time.sleep(3.0)
+            time.sleep(1.0)
             os._exit(0)
 
         threading.Thread(target=_force_exit_watchdog, daemon=True).start()

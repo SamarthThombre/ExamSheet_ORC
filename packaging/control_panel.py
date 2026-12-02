@@ -350,38 +350,44 @@ class ExamScanControlPanel:
         self.append_supervisor_log("Stopping OCR Server cleanly (draining jobs)...")
 
         def _do_stop() -> None:
-            self._query_json("/v2/jobs/drain-shutdown", method="POST", timeout=2.0)
-            with self._worker_lock:
-                proc = self._worker_proc
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
-                deadline = time.monotonic() + 8.0
-                while time.monotonic() < deadline and proc.poll() is None:
-                    time.sleep(0.2)
-                if proc.poll() is None:
+            try:
+                with self._worker_lock:
+                    live_proc = self._worker_proc
+                if live_proc is not None and live_proc.poll() is None:
+                    self._query_json("/v2/jobs/drain-shutdown", method="POST", timeout=0.5)
+                with self._worker_lock:
+                    proc = self._worker_proc
+                if proc is not None and proc.poll() is None:
                     try:
-                        proc.kill()
-                        proc.wait(timeout=3.0)
+                        proc.terminate()
                     except Exception:
                         pass
-            with self._worker_lock:
-                if self._worker_proc is not None:
-                    fp = getattr(self._worker_proc, "_examscan_log_fp", None)
-                    if fp:
+                    wait_budget = 1.5 if force else 5.0
+                    deadline = time.monotonic() + wait_budget
+                    while proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    if proc.poll() is None:
                         try:
-                            fp.close()
+                            proc.kill()
+                            proc.wait(timeout=1.5)
                         except Exception:
                             pass
-                    self._worker_proc = None
-            self._server_state = "STOPPED"
-            self._active_jobs = 0
-            self.append_supervisor_log("OCR Server stopped cleanly.")
-            self._enqueue("refresh_state", None)
-            if on_done:
-                on_done()
+                with self._worker_lock:
+                    if self._worker_proc is not None:
+                        fp = getattr(self._worker_proc, "_examscan_log_fp", None)
+                        if fp:
+                            try:
+                                fp.close()
+                            except Exception:
+                                pass
+                        self._worker_proc = None
+                self._server_state = "STOPPED"
+                self._active_jobs = 0
+                self.append_supervisor_log("OCR Server stopped cleanly.")
+                self._enqueue("refresh_state", None)
+            finally:
+                if on_done:
+                    on_done()
 
         threading.Thread(target=_do_stop, daemon=True).start()
 
@@ -392,7 +398,13 @@ class ExamScanControlPanel:
         self.stop_server(force=False, on_done=lambda: self._enqueue("start_server", None))
 
     def _background_monitor_loop(self) -> None:
-        while not self._stop_event.wait(0.8):
+        while not self._stop_event.wait(0.45):
+            # 0. Prioritize exit / update command file before slow HTTP polls
+            if self.updater_mod is not None and not self._exiting:
+                self._consume_command_file()
+            if self._exiting or self._stop_event.is_set():
+                return
+
             # 1. Tail log file incrementally
             try:
                 if self.log_path.is_file():
@@ -434,12 +446,12 @@ class ExamScanControlPanel:
                         self.append_supervisor_log(f"ERROR: Server exited unexpectedly (code {rc}).")
                 self._active_jobs = 0
                 self._enqueue("refresh_state", None)
-            else:
-                h = self._query_json("/health", timeout=1.2)
+            elif not self._exiting:
+                h = self._query_json("/health", timeout=0.9)
                 if h and h.get("engine_name") == "v2":
                     was_starting = self._server_state != "RUNNING"
                     self._server_state = "RUNNING"
-                    upd = self._query_json("/v2/system/update-status", timeout=1.2)
+                    upd = self._query_json("/v2/system/update-status", timeout=0.9)
                     if upd:
                         self._active_jobs = int(upd.get("active_jobs", 0))
                     if was_starting:
@@ -453,14 +465,13 @@ class ExamScanControlPanel:
                         self._server_state = "STARTING"
                         self._enqueue("refresh_state", None)
 
-            # 3. Poll cached update status & pending commands
+            # 3. Poll cached update status
             if self.updater_mod is not None and not self._exiting:
                 try:
                     st = self.updater_mod.load_status(self.version)
                     self._enqueue("update_status", st)
                 except Exception:
                     pass
-                self._consume_command_file()
 
     def _consume_command_file(self) -> None:
         if self.updater_mod is None:
@@ -477,8 +488,7 @@ class ExamScanControlPanel:
         action = str(cmd.get("action") or "").strip().lower()
         if action == "exit":
             self.append_supervisor_log("Exit requested from browser portal. Closing...")
-            self._exiting = True
-            self.stop_server(force=True, on_done=lambda: self._enqueue("force_quit", None))
+            self._begin_exiting()
             return
 
         if action == "check":
@@ -599,9 +609,37 @@ class ExamScanControlPanel:
                     "Control Panel minimized to tray. Double-click the tray icon to reopen.",
                 )
 
-    def request_exit(self, force: bool = False) -> None:
+    def _begin_exiting(self) -> None:
+        if self._exiting:
+            return
+        self._exiting = True
+        self._stop_event.set()
+        self._enqueue("begin_exit_ui", None)
+        if self.tray_app is not None:
+            try:
+                self.tray_app.stop()
+            except Exception:
+                pass
+        self.stop_server(force=True, on_done=lambda: self._enqueue("force_quit", None))
+
+        def _force_quit_watchdog() -> None:
+            time.sleep(2.5)
+            self._enqueue("force_quit", None)
+
+        threading.Thread(target=_force_quit_watchdog, name="ExamScanExitWatchdog", daemon=True).start()
+
+    def request_exit(self, force: bool = False, from_tray: bool = False) -> None:
+        if self._exiting:
+            return
         if self._active_jobs > 0 and not force and self.root is not None:
             import tkinter.messagebox as messagebox
+            try:
+                if str(self.root.state()) == "withdrawn":
+                    self.root.deiconify()
+                    self.root.lift()
+                    self.root.focus_force()
+            except Exception:
+                pass
             ok = messagebox.askyesno(
                 "Confirm Exit — Active OCR Jobs",
                 f"{self._active_jobs} OCR job(s) are currently running.\nExit ExamScan Desktop anyway?",
@@ -609,8 +647,15 @@ class ExamScanControlPanel:
             )
             if not ok:
                 return
-        elif not force and self.root is not None:
+        elif not force and not from_tray and self.root is not None:
             import tkinter.messagebox as messagebox
+            try:
+                if str(self.root.state()) == "withdrawn":
+                    self.root.deiconify()
+                    self.root.lift()
+                    self.root.focus_force()
+            except Exception:
+                pass
             ok = messagebox.askyesno(
                 "Exit ExamScan Desktop",
                 "Stop the local OCR server and close ExamScan Control Panel completely?",
@@ -619,9 +664,7 @@ class ExamScanControlPanel:
             if not ok:
                 return
 
-        self._exiting = True
-        self._stop_event.set()
-        self.stop_server(force=True, on_done=lambda: self._enqueue("force_quit", None))
+        self._begin_exiting()
 
     def _start_tray(self) -> None:
         if self.tray_cls is None:
@@ -820,7 +863,10 @@ class ExamScanControlPanel:
             self.start_server()
         self._refresh_widgets()
 
+        ui_loop_active = True
+
         def _drain_ui_queue() -> None:
+            nonlocal ui_loop_active
             processed = 0
             while processed < 60:
                 try:
@@ -829,49 +875,87 @@ class ExamScanControlPanel:
                     break
                 processed += 1
                 if kind == "log_line":
-                    self._append_log_widget(str(payload))
+                    if not self._exiting:
+                        self._append_log_widget(str(payload))
                 elif kind == "refresh_state":
-                    self._refresh_widgets()
+                    if not self._exiting:
+                        self._refresh_widgets()
                 elif kind == "update_status":
-                    self._latest_update_status = payload or {}
-                    self._refresh_update_widgets()
+                    if not self._exiting:
+                        self._latest_update_status = payload or {}
+                        self._refresh_update_widgets()
                 elif kind == "start_server":
-                    self.start_server()
+                    if not self._exiting:
+                        self.start_server()
                 elif kind == "show_window":
-                    root.deiconify()
-                    root.lift()
-                    root.focus_force()
+                    if not self._exiting:
+                        root.deiconify()
+                        root.lift()
+                        root.focus_force()
                 elif kind == "tray_exit":
-                    self.request_exit(force=False)
+                    self.request_exit(force=False, from_tray=True)
+                elif kind == "begin_exit_ui":
+                    try:
+                        root.withdraw()
+                    except Exception:
+                        pass
                 elif kind == "force_quit":
+                    ui_loop_active = False
+                    self._exiting = True
                     self._stop_event.set()
                     if self.tray_app is not None:
                         try:
                             self.tray_app.stop()
                         except Exception:
                             pass
-                    root.quit()
+                    try:
+                        root.withdraw()
+                    except Exception:
+                        pass
+                    try:
+                        root.quit()
+                    except Exception:
+                        pass
                     return
-            if not self._stop_event.is_set() or self._is_worker_alive():
-                root.after(150, _drain_ui_queue)
+            if ui_loop_active:
+                root.after(40 if self._exiting else 150, _drain_ui_queue)
 
         root.after(150, _drain_ui_queue)
         try:
             root.mainloop()
         finally:
+            ui_loop_active = False
+            self._exiting = True
             self._stop_event.set()
-            if self._is_worker_alive():
-                with self._worker_lock:
-                    if self._worker_proc is not None:
+            with self._worker_lock:
+                proc = self._worker_proc
+                self._worker_proc = None
+            if proc is not None:
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=1.5)
+                    except Exception:
                         try:
-                            self._worker_proc.terminate()
+                            proc.kill()
+                            proc.wait(timeout=1.0)
                         except Exception:
                             pass
+                fp = getattr(proc, "_examscan_log_fp", None)
+                if fp:
+                    try:
+                        fp.close()
+                    except Exception:
+                        pass
             if self.tray_app is not None:
                 try:
                     self.tray_app.stop()
                 except Exception:
                     pass
+            try:
+                root.destroy()
+            except Exception:
+                pass
 
     def _on_toggle_start_stop(self) -> None:
         if self._server_state in ("RUNNING", "STARTING"):

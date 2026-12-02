@@ -152,3 +152,93 @@ def test_single_instance_mutex_prevents_second_panel():
     acq3, h3 = control_panel.acquire_single_instance_mutex(name)
     assert acq3 is True
     control_panel.release_single_instance_mutex(h3)
+
+
+def test_request_exit_stops_fast_and_drains_queue(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EXAMSCAN_NO_TRAY", "1")
+    monkeypatch.setenv("EXAMSCAN_NO_BROWSER", "1")
+
+    panel = control_panel.ExamScanControlPanel(
+        host="127.0.0.1",
+        base_port=18180,
+        log_path=tmp_path / "server.log",
+        auto_start=False,
+        auto_open_browser=False,
+    )
+    monkeypatch.setattr(
+        control_panel,
+        "build_server_command",
+        lambda host, port, **kw: [sys.executable, "-c", "import time; time.sleep(30)"],
+    )
+    panel.start_server()
+    assert panel._is_worker_alive() is True
+
+    t0 = time.monotonic()
+    panel.request_exit(force=True)
+    deadline = time.monotonic() + 2.5
+    seen = []
+    while time.monotonic() < deadline:
+        while not panel._ui_queue.empty():
+            seen.append(panel._ui_queue.get_nowait()[0])
+        if "force_quit" in seen and not panel._is_worker_alive():
+            break
+        time.sleep(0.02)
+    elapsed = time.monotonic() - t0
+
+    assert not panel._is_worker_alive()
+    assert "begin_exit_ui" in seen
+    assert "force_quit" in seen
+    assert elapsed < 2.0
+
+    # Regression guard: _drain_ui_queue must never stop rescheduling simply because _stop_event is set
+    src = (ROOT / "packaging" / "control_panel.py").read_text(encoding="utf-8")
+    assert "if not self._stop_event.is_set() or self._is_worker_alive():" not in src
+    assert "if ui_loop_active:" in src
+
+
+def test_real_tk_mainloop_exits_cleanly_on_request_exit(tmp_path):
+    tk = pytest.importorskip("tkinter")
+    try:
+        probe = tk.Tk()
+        probe.withdraw()
+        probe.destroy()
+    except tk.TclError:
+        pytest.skip("Tk display unavailable in headless CI")
+
+    import subprocess
+
+    script = f"""
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, {json.dumps(str(ROOT / "packaging"))})
+os.environ["EXAMSCAN_STATE_DIR"] = {json.dumps(str(tmp_path / "state"))}
+os.environ["EXAMSCAN_NO_TRAY"] = "1"
+os.environ["EXAMSCAN_NO_BROWSER"] = "1"
+import control_panel
+control_panel.build_server_command = lambda host, port, **kw: [sys.executable, "-c", "import time; time.sleep(20)"]
+panel = control_panel.ExamScanControlPanel(
+    host="127.0.0.1",
+    base_port=18190,
+    log_path=Path({json.dumps(str(tmp_path / "tk_exit.log"))}),
+    auto_start=True,
+    auto_open_browser=False,
+    start_minimized=True,
+)
+def schedule_exit():
+    if panel.root is not None:
+        panel.root.after(250, lambda: panel.request_exit(force=False, from_tray=True))
+    else:
+        import threading
+        threading.Timer(0.1, schedule_exit).start()
+import threading
+threading.Timer(0.15, schedule_exit).start()
+t0 = time.monotonic()
+panel.run()
+print(f"TK_EXITED_IN={{time.monotonic() - t0:.3f}}")
+"""
+    t_start = time.monotonic()
+    res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=6.0)
+    assert res.returncode == 0, f"Tk panel hung or crashed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "TK_EXITED_IN=" in res.stdout
+    assert (time.monotonic() - t_start) < 4.0

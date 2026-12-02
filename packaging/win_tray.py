@@ -25,6 +25,7 @@ else:
 WM_USER = 0x0400
 WM_TRAYICON = WM_USER + 20
 WM_COMMAND = 0x0111
+WM_QUIT = 0x0012
 WM_CLOSE = 0x0010
 WM_DESTROY = 0x0002
 WM_LBUTTONUP = 0x0202
@@ -139,6 +140,10 @@ if sys_is_win:
     shell32.Shell_NotifyIconW.restype = wintypes.BOOL
     kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
     kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostThreadMessageW.restype = wintypes.BOOL
 
 
 class WindowsTrayApp:
@@ -169,6 +174,7 @@ class WindowsTrayApp:
         self.on_show_panel = on_show_panel
         self._hwnd: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
+        self._thread_id: Optional[int] = None
         self._nid = None
         self._wndproc_ref = None
         self._stopped = threading.Event()
@@ -194,9 +200,15 @@ class WindowsTrayApp:
 
     def stop(self) -> None:
         self._stopped.set()
+        self._remove_tray_icon()
         if sys_is_win and self._hwnd:
             try:
                 user32.PostMessageW(self._hwnd, WM_CLOSE, 0, 0)
+            except Exception:
+                pass
+        if sys_is_win and self._thread_id:
+            try:
+                user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
             except Exception:
                 pass
 
@@ -278,6 +290,7 @@ class WindowsTrayApp:
 
     def _run_loop(self) -> None:
         try:
+            self._thread_id = kernel32.GetCurrentThreadId()
             hinst = kernel32.GetModuleHandleW(None)
             cls_name = f"ExamScanTrayClass_{os.getpid()}_{self.port}"
             hicon = self._load_hicon(hinst)
