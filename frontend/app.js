@@ -1658,7 +1658,55 @@
       ],
     }));
 
+    const consolidatedLines = [];
+    if (coData.indirect.enabled || coData.secondaryCo.enabled) {
+      consolidatedLines.push({ text: '', size: 8, step: 8 });
+      consolidatedLines.push({
+        text: `Consolidated CO Attainment (Direct: ${coData.directWeightPct}% | Indirect: ${coData.indirectWeightPct}%${coData.secondaryCo.enabled ? ` | ${coData.secondaryCo.label}: ${coData.secondaryCo.weightPct}%` : ''})`,
+        bold: true,
+        size: 9.2,
+        step: 15,
+      });
+      consolidatedLines.push({
+        bold: true,
+        size: 8.2,
+        step: 14,
+        ruleBelow: true,
+        cells: [
+          { text: 'CO', x: 36 },
+          { text: 'Direct AT', x: 96 },
+          { text: 'Blended Direct', x: 184 },
+          { text: 'Indirect AT', x: 294 },
+          { text: 'Final CO AT', x: 394 },
+        ],
+      });
+      coData.coConsolidated.forEach(cr => {
+        consolidatedLines.push({
+          size: 8.2,
+          step: 13,
+          cells: [
+            { text: cr.co, x: 36, bold: true },
+            { text: cr.directAt !== null ? cr.directAt.toFixed(2) : '-', x: 96 },
+            { text: cr.blendedDirectAt !== null ? cr.blendedDirectAt.toFixed(2) : '-', x: 184 },
+            { text: cr.indirectAt !== null ? cr.indirectAt.toFixed(2) : '-', x: 294 },
+            { text: cr.finalAt !== null ? cr.finalAt.toFixed(2) : '-', x: 394, bold: true },
+          ],
+        });
+      });
+    }
+
     const mappedPos = coData.poAttainment.filter(p => p.mappedCount > 0);
+    const poRowsWrapped = [];
+    for (let k = 0; k < mappedPos.length; k += 8) {
+      poRowsWrapped.push({
+        size: 8.2,
+        step: 13,
+        cells: mappedPos.slice(k, k + 8).map((po, idx) => ({
+          text: `${po.key}: ${po.attainment !== null ? po.attainment.toFixed(2) : '-'}`,
+          x: 36 + idx * 66,
+        })),
+      });
+    }
     const poSummaryLines = mappedPos.length > 0
       ? [
           { text: '', size: 8, step: 8 },
@@ -1668,29 +1716,27 @@
             size: 9.6,
             step: 15,
           },
-          {
-            size: 8.2,
-            step: 13,
-            cells: mappedPos.slice(0, 8).map((po, idx) => ({
-              text: `${po.key}: ${po.attainment !== null ? po.attainment.toFixed(2) : '-'}`,
-              x: 36 + idx * 66,
-            })),
-          },
+          ...poRowsWrapped,
         ]
       : [];
 
-    const firstStudentSlice = mappedPos.length > 0 ? 28 : 32;
+    const page1StaticLines = [
+      { text: 'Class CO Attainment Summary', bold: true, size: 10.2, step: 16 },
+      coHdrRow,
+      ...coRows,
+      ...consolidatedLines,
+      ...poSummaryLines,
+      { text: '', size: 8, step: 10 },
+      { text: 'Student CO Attainment Breakdown', bold: true, size: 10.2, step: 16 },
+      stHdrRow,
+    ];
+    const staticHeightPt = page1StaticLines.reduce((acc, ln) => acc + (ln.step || 14), 0);
+    const firstStudentSlice = Math.max(4, Math.floor((695 - staticHeightPt) / 14));
     const pages = [{
       title: `${examLabel} - Course Outcome (CO) Attainment Report`,
       subtitle: `Subject: ${subjLabel} | Overall Class AT: ${coData.overallCourseAt !== null ? coData.overallCourseAt.toFixed(2) : overallMean}/3.0 | L3 > ${coData.l3Pct}% | L2 >= ${coData.l2Pct}%`,
       lines: [
-        { text: 'Class CO Attainment Summary', bold: true, size: 10.2, step: 16 },
-        coHdrRow,
-        ...coRows,
-        ...poSummaryLines,
-        { text: '', size: 8, step: 10 },
-        { text: 'Student CO Attainment Breakdown', bold: true, size: 10.2, step: 16 },
-        stHdrRow,
+        ...page1StaticLines,
         ...stRows.slice(0, firstStudentSlice),
       ],
     }];
@@ -2306,6 +2352,8 @@
         const dtStr = b.updated_at ? new Date(b.updated_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
         const sc = Number(b.sheet_count) || 0;
         const ok = Number(b.ok_count) || 0;
+        const ver = (b.verified_count !== undefined && b.verified_count !== null) ? (Number(b.verified_count) || 0) : ok;
+        const alr = (b.alright_count !== undefined && b.alright_count !== null) ? (Number(b.alright_count) || 0) : Math.max(0, ok - ver);
         const rev = Number(b.review_count) || 0;
         const revRate = sc > 0 ? Math.round((rev / sc) * 100) : 0;
         const warnCls = revRate > 30 ? 'is-warn' : '';
@@ -2329,7 +2377,11 @@
               </div>
               <div>
                 <span class="recent-stat-lbl">Verified</span>
-                <span class="recent-stat-num text-emerald">${ok}</span>
+                <span class="recent-stat-num text-verified">${ver}</span>
+              </div>
+              <div>
+                <span class="recent-stat-lbl">Alright</span>
+                <span class="recent-stat-num text-teal">${alr}</span>
               </div>
               <div>
                 <span class="recent-stat-lbl">Flagged</span>
@@ -3484,15 +3536,24 @@
     return rollCounts;
   }
 
-  function patchReviewRowById(sheetId) {
+  function patchReviewRowsByIds(sheetIds) {
     if (!el.reviewTableBody) return;
-    const sheet = state.processedSheets.find(item => item.id === sheetId);
-    if (!sheet) return;
     const rollCounts = updateReviewCounterBadges();
-    const existingTr = el.reviewTableBody.querySelector(`tr[data-sheet-id="${sheetId}"]`);
-    if (existingTr) {
-      existingTr.replaceWith(createReviewTableRow(sheet, rollCounts));
-    }
+    const seen = new Set();
+    (sheetIds || []).forEach(sheetId => {
+      if (seen.has(sheetId)) return;
+      seen.add(sheetId);
+      const sheet = state.processedSheets.find(item => item.id === sheetId);
+      if (!sheet) return;
+      const existingTr = el.reviewTableBody.querySelector(`tr[data-sheet-id="${sheetId}"]`);
+      if (existingTr) {
+        existingTr.replaceWith(createReviewTableRow(sheet, rollCounts));
+      }
+    });
+  }
+
+  function patchReviewRowById(sheetId) {
+    patchReviewRowsByIds([sheetId]);
   }
 
   function renderReviewDashboard() {
@@ -4103,7 +4164,10 @@
       el.modalDirectWeightPct.value = cfg.indirect.enabled ? cfg.directWeightPct : 80;
     }
     if (el.modalIndirectWeightLabel) {
-      const dw = Number(el.modalDirectWeightPct ? el.modalDirectWeightPct.value : cfg.directWeightPct) || 80;
+      const rawDwStr = el.modalDirectWeightPct ? String(el.modalDirectWeightPct.value).trim() : '';
+      const dw = rawDwStr !== '' && Number.isFinite(Number(rawDwStr))
+        ? Math.max(0, Math.min(100, Number(rawDwStr)))
+        : 80;
       el.modalIndirectWeightLabel.textContent = `Indirect Weight: ${Math.max(0, 100 - dw)}%`;
     }
     if (el.modalSurveyRowsStatus) {
@@ -5402,19 +5466,38 @@
     sheet.rescan_recommended = false;
 
     const savedId = sheet.id;
+    const prevSignatures = deferHeavyRefresh
+      ? new Map(state.processedSheets.map(s => [
+          s.id,
+          `${Boolean(s.needs_review)}:${Array.isArray(s.review_reasons) ? s.review_reasons.join('|') : ''}`,
+        ]))
+      : null;
+
+    evaluateBatchLevelQuality();
     scheduleSaveBatchToHistory(1500);
+
     if (deferHeavyRefresh) {
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => {
-          evaluateBatchLevelQuality();
-          patchReviewRowById(savedId);
+      const changedIds = [savedId];
+      if (prevSignatures) {
+        state.processedSheets.forEach(s => {
+          if (s.id === savedId) return;
+          const sig = `${Boolean(s.needs_review)}:${Array.isArray(s.review_reasons) ? s.review_reasons.join('|') : ''}`;
+          if (prevSignatures.get(s.id) !== sig) changedIds.push(s.id);
         });
+      }
+      const applyDomPatch = () => {
+        if (changedIds.length > 10) {
+          renderReviewDashboard();
+        } else {
+          patchReviewRowsByIds(changedIds);
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(applyDomPatch);
       } else {
-        evaluateBatchLevelQuality();
-        patchReviewRowById(savedId);
+        applyDomPatch();
       }
     } else {
-      evaluateBatchLevelQuality();
       renderReviewDashboard();
     }
     showToast(`Sheet #${sheet.id} verified and saved.`);

@@ -103,12 +103,18 @@ class JobStore:
                     sheet_count INTEGER NOT NULL,
                     ok_count INTEGER DEFAULT 0,
                     review_count INTEGER DEFAULT 0,
+                    verified_count INTEGER DEFAULT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     payload_json TEXT NOT NULL
                 )
                 """
             )
+            cursor = conn.cursor()
+            cursor.execute("PRAGMA table_info(batch_history)")
+            hist_cols = {row[1] for row in cursor.fetchall()}
+            if "verified_count" not in hist_cols:
+                conn.execute("ALTER TABLE batch_history ADD COLUMN verified_count INTEGER DEFAULT NULL")
             conn.commit()
 
     def get_job_dir(self, job_id: str) -> Path:
@@ -492,6 +498,18 @@ class JobStore:
         check_count = sum(1 for s in sheets if not s.get("rescan_recommended") and s.get("needs_review") and not s.get("is_confirmed"))
         review_count = rescan_count + check_count
         ok_count = max(0, sheet_count - review_count)
+        verified_count = sum(
+            1
+            for s in sheets
+            if not s.get("rescan_recommended")
+            and not s.get("needs_review")
+            and (
+                bool(s.get("verified_by_user"))
+                if s.get("verified_by_user") is not None
+                else bool(s.get("is_confirmed"))
+            )
+        )
+        alright_count = max(0, ok_count - verified_count)
 
         stored_payload = dict(payload)
         stored_payload["batch_id"] = batch_id
@@ -513,10 +531,10 @@ class JobStore:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO batch_history
-                (batch_id, key_id, exam_name, subject_code, sheet_count, ok_count, review_count, created_at, updated_at, payload_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (batch_id, key_id, exam_name, subject_code, sheet_count, ok_count, review_count, verified_count, created_at, updated_at, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (batch_id, key_id, exam_name, subject_code, sheet_count, ok_count, review_count, created_at, now_iso, payload_str),
+                (batch_id, key_id, exam_name, subject_code, sheet_count, ok_count, review_count, verified_count, created_at, now_iso, payload_str),
             )
             conn.commit()
 
@@ -527,6 +545,8 @@ class JobStore:
             "subject_code": subject_code,
             "sheet_count": sheet_count,
             "ok_count": ok_count,
+            "verified_count": verified_count,
+            "alright_count": alright_count,
             "review_count": review_count,
             "created_at": created_at,
             "updated_at": now_iso,
@@ -543,7 +563,7 @@ class JobStore:
             cursor = conn.cursor()
             sql = (
                 "SELECT batch_id, exam_name, subject_code, sheet_count, ok_count, review_count, "
-                "created_at, updated_at, length(payload_json) FROM batch_history"
+                "verified_count, created_at, updated_at, length(payload_json) FROM batch_history"
             )
             clauses: List[str] = []
             params: List[Any] = []
@@ -560,20 +580,27 @@ class JobStore:
             params.append(limit)
             cursor.execute(sql, tuple(params))
             rows = cursor.fetchall()
-        return [
-            {
-                "batch_id": r[0],
-                "exam_name": r[1],
-                "subject_code": r[2],
-                "sheet_count": r[3],
-                "ok_count": r[4],
-                "review_count": r[5],
-                "created_at": r[6],
-                "updated_at": r[7],
-                "payload_kb": max(1, round((r[8] or 0) / 1024)),
-            }
-            for r in rows
-        ]
+        results: List[Dict[str, Any]] = []
+        for r in rows:
+            ok_val = r[4]
+            ver_val = r[6] if r[6] is not None else ok_val
+            alr_val = max(0, ok_val - ver_val)
+            results.append(
+                {
+                    "batch_id": r[0],
+                    "exam_name": r[1],
+                    "subject_code": r[2],
+                    "sheet_count": r[3],
+                    "ok_count": ok_val,
+                    "verified_count": ver_val,
+                    "alright_count": alr_val,
+                    "review_count": r[5],
+                    "created_at": r[7],
+                    "updated_at": r[8],
+                    "payload_kb": max(1, round((r[9] or 0) / 1024)),
+                }
+            )
+        return results
 
     def get_history_batch(self, batch_id: str, caller_key: KeyInfo) -> Dict[str, Any]:
         with self._get_connection() as conn:

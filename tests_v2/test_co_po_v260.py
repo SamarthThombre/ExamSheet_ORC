@@ -163,12 +163,28 @@ assert.ok(Math.abs(po1.avgMapping - 2.8) < 1e-6);
 assert.ok(Math.abs(po1.attainment - (2.8 * 2.04) / 3.0) < 1e-6);
 
 const wbBytes = app.buildCOWorkbookXlsx(sheets, 'CT10718', roster, cfg, 'EndSem 2026');
+
+const all15Matrix = {{}};
+const allKeys = ['PO1','PO2','PO3','PO4','PO5','PO6','PO7','PO8','PO9','PO10','PO11','PO12','PSO1','PSO2','PSO3'];
+['CO1','CO2','CO3','CO4','CO5'].forEach(co => {{
+  all15Matrix[co] = {{}};
+  allKeys.forEach(k => {{ all15Matrix[co][k] = 2; }});
+}});
+const fullCfg = app.normalizeCoConfig(Object.assign({{}}, cfg, {{ poMatrix: all15Matrix }}));
+const pdfBytes = app.buildCoReportPdf(sheets, 'CT10718', roster, fullCfg, 'EndSem 2026');
+
 process.stdout.write(JSON.stringify({{
-  wbB64: Buffer.from(wbBytes).toString('base64')
+  wbB64: Buffer.from(wbBytes).toString('base64'),
+  pdfB64: Buffer.from(pdfBytes).toString('base64')
 }}));
 """
     out = _run_node(script)
     wb_bytes = base64.b64decode(out["wbB64"])
+    pdf_bytes = base64.b64decode(out["pdfB64"])
+    pdf_text = pdf_bytes.decode("latin1")
+    assert "Consolidated CO Attainment" in pdf_text
+    for key in [f"PO{i}:" for i in range(1, 13)] + ["PSO1:", "PSO2:", "PSO3:"]:
+        assert key in pdf_text, f"Missing {key} in CO PDF report"
 
     with zipfile.ZipFile(io.BytesIO(wb_bytes), "r") as zf:
         names = set(zf.namelist())
@@ -204,9 +220,47 @@ def test_v260_instant_save_and_next_markers_present():
         "scheduleSaveBatchToHistory",
         "flushPendingBatchHistorySave",
         "patchReviewRowById",
+        "patchReviewRowsByIds",
         "closeInspectorModal",
         "requestAnimationFrame",
         "beforeunload",
         "state.sortBy = 'roll'",
     ):
         assert marker in app_js_text
+
+
+def test_v260_history_splits_verified_vs_alright_counts():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    payload = {
+        "exam_name": "MFCS Status Split Test",
+        "subject_code": "CT10718",
+        "sheets": [
+            {"id": 1, "filename": "s1.jpg", "final_enrolment": "0801CA251001", "needs_review": False, "rescan_recommended": False, "is_confirmed": True, "verified_by_user": True},
+            {"id": 2, "filename": "s2.jpg", "final_enrolment": "0801CA251002", "needs_review": False, "rescan_recommended": False, "is_confirmed": False, "verified_by_user": False},
+            {"id": 3, "filename": "s3.jpg", "final_enrolment": "", "needs_review": True, "rescan_recommended": False, "is_confirmed": False, "verified_by_user": False},
+        ],
+    }
+
+    with TestClient(app) as client:
+        r_post = client.post("/v2/history", json=payload)
+        assert r_post.status_code == 200, r_post.text
+        created = r_post.json()
+        assert created["sheet_count"] == 3
+        assert created["verified_count"] == 1
+        assert created["alright_count"] == 1
+        assert created["ok_count"] == 2
+        assert created["review_count"] == 1
+
+        bid = created["batch_id"]
+        r_list = client.get("/v2/history")
+        assert r_list.status_code == 200
+        match = [b for b in r_list.json()["batches"] if b["batch_id"] == bid]
+        assert len(match) == 1
+        assert match[0]["verified_count"] == 1
+        assert match[0]["alright_count"] == 1
+        assert match[0]["ok_count"] == 2
+        assert match[0]["review_count"] == 1
+
+        client.delete(f"/v2/history/{bid}")

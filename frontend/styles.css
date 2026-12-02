@@ -2503,8 +2503,8 @@ body {
 }
 .recent-stats-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.25rem;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.2rem;
   padding: 0.45rem 0;
   margin: 0.4rem 0;
   border-top: 1px solid #f1f5f9;
@@ -2513,7 +2513,7 @@ body {
 }
 .recent-stat-lbl {
   display: block;
-  font-size: 0.58rem;
+  font-size: 0.54rem;
   font-weight: 700;
   text-transform: uppercase;
   color: #94a3b8;

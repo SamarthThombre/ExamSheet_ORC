@@ -1,14 +1,14 @@
 {
   "milestone": "DEPLOY-2c_FREEZE",
   "version": "2.6.0",
-  "generated_at_utc": "2026-12-01T19:45:12.219058+00:00",
-  "manifest_hash": "62dcf1e3d7a02d94824b92bd55e19745c6e6450f30a3fb03279fc6da2b0f358a",
+  "generated_at_utc": "2026-12-02T07:28:04.431031+00:00",
+  "manifest_hash": "5d7b94451b23bafc2dcc6851a23769c53ec62757787f2ac63184cae3bfcd59ce",
   "file_count": 45,
   "files": {
     "app/__init__.py": "b71dc8ad273ff5ea29e9854320b441e8424bb049fa96841f29219032ced192bf",
     "app/auth.py": "7b68b01b921866d6fc0c96e923dcb233b78788d2451f0b40cf8ddca513a9be0a",
     "app/config.py": "98151ed1d73e9962eda6c512969b583a145c26ce1bbbaebb301c2c14e713d320",
-    "app/jobs.py": "ec83562ac04a0f044204b5ef788fb88161b82323fe93e730eed2085ed5be248f",
+    "app/jobs.py": "1f7ef6cc2c1aa8507d234e1d6b7bf64f67d34db7d018129e5f619b126d956e74",
     "app/main.py": "3a71ef6fb118227bac996a1cead251993eff5493dd45544f79a7cf12acd88760",
     "app/manifest_helper.py": "d9dd3ced30140c4333a814f0af670e71d91d034c9b0c993e3f30795a40d3d112",
     "app/metrics.py": "29e2da886c9c3f1173aac8b2ab66aa8c1ad95fb8c6ad6dbec1b7435ef88d8f9a",
