@@ -4,10 +4,6 @@ on:
   push:
     tags:
       - "v*"
-    branches:
-      - main
-    paths:
-      - "VERSION"
   workflow_dispatch:
 
 permissions:
@@ -209,13 +205,22 @@ jobs:
             dist/installer/latest.json
           if-no-files-found: error
 
-      - name: Publish GitHub Release
+      - name: Upload installer assets to draft release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ExamScan Desktop ${{ steps.meta.outputs.tag }}
+          draft: true
           generate_release_notes: true
           files: |
             dist/installer/ExamScanSetup-${{ steps.meta.outputs.version }}.exe
             dist/installer/SHA256SUMS.txt
             dist/installer/latest.json
+
+      - name: Publish release atomically
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ExamScan Desktop ${{ steps.meta.outputs.tag }}
+          draft: false
+          make_latest: true

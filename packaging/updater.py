@@ -196,7 +196,11 @@ def check_for_updates(
         _validate_download_url(target_url)
         req = urllib.request.Request(
             target_url,
-            headers={"User-Agent": f"ExamScanDesktop/{current_version}"},
+            headers={
+                "User-Agent": f"ExamScanDesktop/{current_version}",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+            },
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             if getattr(resp, "status", 200) != 200:
@@ -284,6 +288,11 @@ def download_and_verify_installer(
     """
     installer_url = str(meta.get("installer_url") or "").strip()
     expected_sha = str(meta.get("sha256") or "").strip().lower()
+    raw_size = meta.get("size_bytes")
+    try:
+        expected_size = int(raw_size) if raw_size is not None and int(raw_size) > 0 else None
+    except (TypeError, ValueError):
+        expected_size = None
     filename = Path(str(meta.get("installer_filename") or "ExamScanSetup.exe")).name
     if not installer_url:
         raise ValueError("Missing installer_url in update metadata.")
@@ -299,16 +308,25 @@ def download_and_verify_installer(
     status.update({"download_state": "downloading", "error": None})
     save_status(status)
 
-    if final_path.is_file() and sha256_file(final_path).lower() == expected_sha:
+    if (
+        final_path.is_file()
+        and (expected_size is None or final_path.stat().st_size == expected_size)
+        and sha256_file(final_path).lower() == expected_sha
+    ):
         status.update({"download_state": "ready_to_install", "downloaded_installer": str(final_path)})
         save_status(status)
         return final_path
 
     hasher = hashlib.sha256()
+    downloaded_bytes = 0
     try:
         req = urllib.request.Request(
             installer_url,
-            headers={"User-Agent": f"ExamScanDesktop/{status.get('current_version', '0.0.0')}"},
+            headers={
+                "User-Agent": f"ExamScanDesktop/{status.get('current_version', '0.0.0')}",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+            },
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             if getattr(resp, "status", 200) != 200:
@@ -318,8 +336,15 @@ def download_and_verify_installer(
                     chunk = resp.read(65536)
                     if not chunk:
                         break
+                    downloaded_bytes += len(chunk)
                     hasher.update(chunk)
                     out.write(chunk)
+
+        if expected_size is not None and downloaded_bytes != expected_size:
+            part_path.unlink(missing_ok=True)
+            raise ValueError(
+                f"Download size mismatch for {filename}: expected {expected_size} bytes, got {downloaded_bytes} bytes"
+            )
 
         actual_sha = hasher.hexdigest().lower()
         if actual_sha != expected_sha:

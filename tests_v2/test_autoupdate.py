@@ -422,4 +422,91 @@ os._exit(0)
     assert "PS_SURVIVED_OK" in marker.read_text(encoding="utf-8")
 
 
+def test_updater_rejects_truncated_download_by_size_bytes(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    serve_dir = tmp_path / "remote"
+    serve_dir.mkdir()
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
+
+    short_payload = b"MZ-SHORT"
+    exe = serve_dir / "ExamScanSetup-9.9.9.exe"
+    exe.write_bytes(short_payload)
+
+    srv, base_url = _serve_directory(serve_dir)
+    try:
+        meta = {
+            "current_version": "2.6.0",
+            "latest_version": "9.9.9",
+            "installer_url": f"{base_url}/ExamScanSetup-9.9.9.exe",
+            "installer_filename": "ExamScanSetup-9.9.9.exe",
+            "sha256": hashlib.sha256(short_payload).hexdigest(),
+            "size_bytes": 1024,
+        }
+        with pytest.raises(ValueError, match="Download size mismatch"):
+            updater.download_and_verify_installer(meta)
+        assert not (updater.get_updates_dir() / "ExamScanSetup-9.9.9.exe").exists()
+        assert not (updater.get_updates_dir() / "ExamScanSetup-9.9.9.exe.part").exists()
+    finally:
+        srv.shutdown()
+
+
+def test_updater_sends_nocache_headers(tmp_path, monkeypatch):
+    state_dir = tmp_path / "state"
+    serve_dir = tmp_path / "remote"
+    serve_dir.mkdir()
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
+
+    payload = b"MZ-CACHE-CHECK-BODY"
+    (serve_dir / "ExamScanSetup-9.9.9.exe").write_bytes(payload)
+    good_sha = hashlib.sha256(payload).hexdigest()
+    (serve_dir / "latest.json").write_text(
+        json.dumps(
+            {
+                "version": "9.9.9",
+                "tag": "v9.9.9",
+                "installer_url": "__URL__",
+                "installer_filename": "ExamScanSetup-9.9.9.exe",
+                "sha256": good_sha,
+                "size_bytes": len(payload),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    seen_headers = []
+
+    class CapturingHandler(_SilentHandler):
+        def do_GET(self):
+            seen_headers.append({k.lower(): v for k, v in self.headers.items()})
+            super().do_GET()
+
+    handler = functools.partial(CapturingHandler, directory=str(serve_dir))
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        latest_json = json.loads((serve_dir / "latest.json").read_text(encoding="utf-8"))
+        latest_json["installer_url"] = f"{base_url}/ExamScanSetup-9.9.9.exe"
+        (serve_dir / "latest.json").write_text(json.dumps(latest_json), encoding="utf-8")
+
+        res = updater.check_for_updates("2.6.0", url=f"{base_url}/latest.json", force=True)
+        downloaded = updater.download_and_verify_installer(res)
+        assert downloaded.is_file()
+        assert len(seen_headers) == 2
+        for hdr in seen_headers:
+            assert hdr.get("cache-control") == "no-cache"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_release_workflow_single_tag_trigger_and_atomic_publish():
+    wf = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "tags:" in wf and '"v*"' in wf
+    assert "branches:" not in wf, "release.yml must not trigger duplicate builds on main pushes"
+    assert "draft: true" in wf and "draft: false" in wf
+
+
 
