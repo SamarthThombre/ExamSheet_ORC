@@ -2,6 +2,21 @@
 
 All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
 
+## [2.7.0] - 2026-12-04 (macOS App Bundle `.dmg` & Cross-Platform Release Isolation)
+
+### Added & Fixed
+- **Unified Cross-OS Data Directories & macOS Control Panel (`app/config.py`, `app/routers_v2.py`, `packaging/`)**:
+  - Standardized writable state directories across all 5 runtime/packaging entrypoints (`darwin`: `~/Library/Application Support/ExamScan`, `nt`: `%LOCALAPPDATA%\ExamScan`, POSIX: `~/.local/share/ExamScan`, honoring `EXAMSCAN_STATE_DIR`).
+  - Added POSIX `fcntl.flock` single-instance locking, macOS Finder `open` log helpers, frozen `.app` CWD fix, and `::tk::mac::Quit` / `ReopenApplication` Dock hooks in `ExamScanControlPanel`.
+- **Platform-Isolated Updater & Metadata (`packaging/updater.py`, `scripts/generate_release_metadata.py`)**:
+  - Routed macOS updates exclusively to `latest-macos.json` / `SHA256SUMS-macos.txt`, verified `size_bytes` + SHA-256, and opened verified `.dmg` installers in Finder without touching Windows `.exe` / `latest.json` flows.
+- **macOS `.app` & `.dmg` Packaging (`packaging/examscan.spec`, `packaging/examscan.icns`, `packaging/macos/`)**:
+  - Generated Apple `.icns` app icon, added macOS `BUNDLE(ExamScan OCR.app)` configuration with HiDPI plist flags, and added `build_mac_dmg.sh` + `Start ExamScan.command` / `Stop ExamScan.command` with ad-hoc `codesign`.
+- **Isolated CI, macOS Release & Shared Layer 2 Binary Verification (`.github/workflows/`, `scripts/smoke_test_packaged_app.py`, `tests_v2/`)**:
+  - Expanded `.github/workflows/ci.yml` to `[ubuntu-latest, windows-latest, macos-14]`.
+  - Kept `.github/workflows/release.yml` Windows-only and added independent `.github/workflows/release-macos.yml` (`arm64` `.dmg`, uploading `.dmg` -> `SHA256SUMS-macos.txt` -> `latest-macos.json` last).
+  - Enforced shared `smoke_test_packaged_app.py` (Windows `.exe` & mounted macOS `.dmg`) and added CPU-pinned ONNX / synthetic parity tests (`test_cross_platform_parity.py`).
+
 ## [2.6.1] - 2026-12-02 (Instant Control Panel & Tray Exit Fix)
 
 ### Fixed

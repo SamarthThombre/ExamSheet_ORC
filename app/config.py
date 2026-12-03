@@ -1,14 +1,37 @@
 import os
 import sys
 from pathlib import Path
-from typing import Set, List
+from typing import Set, List, Mapping, Optional
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", str(BASE_DIR)))
+
+
+def resolve_platform_data_dir(
+    platform_name: Optional[str] = None,
+    os_name: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Path:
+    """Resolve the canonical writable ExamScan state directory for the current OS."""
+    e = os.environ if env is None else env
+    override = str(e.get("EXAMSCAN_STATE_DIR", "") or "").strip()
+    if override:
+        return Path(override)
+    cur_os = os.name if os_name is None else os_name
+    cur_plat = sys.platform if platform_name is None else platform_name
+    if cur_os == "nt":
+        local_app = str(e.get("LOCALAPPDATA", "") or "").strip() or str(Path.home() / "AppData" / "Local")
+        return Path(local_app) / "ExamScan"
+    if cur_plat == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ExamScan"
+    xdg_data = str(e.get("XDG_DATA_HOME", "") or "").strip() or str(Path.home() / ".local" / "share")
+    return Path(xdg_data) / "ExamScan"
+
+
 DATA_DIR = (
-    Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "ExamScan"
-    if IS_FROZEN
+    resolve_platform_data_dir()
+    if (IS_FROZEN or os.environ.get("EXAMSCAN_STATE_DIR", "").strip())
     else BASE_DIR
 )
 if IS_FROZEN:
@@ -20,7 +43,7 @@ class Settings:
     Application configuration settings with environment variable fallbacks.
     """
     APP_TITLE: str = "Exam Paper OCR Extractor API"
-    APP_VERSION: str = "2.6.1"
+    APP_VERSION: str = "2.7.0"
     APP_DESCRIPTION: str = "FastAPI backend for structured field extraction from exam cover-sheet images."
     DEBUG: bool = os.getenv("DEBUG", "false").lower() in {"1", "true", "yes"}
 

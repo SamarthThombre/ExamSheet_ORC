@@ -1309,15 +1309,21 @@ async def predict_staged_v2(
 _UPDATE_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$")
 
 
-def _get_update_state_dir() -> Path:
+def _get_update_state_dir(
+    platform_name: Optional[str] = None,
+    os_name: Optional[str] = None,
+) -> Path:
     override = os.environ.get("EXAMSCAN_STATE_DIR", "").strip()
     if override:
         p = Path(override)
-    elif os.name == "nt":
+    elif (os.name if os_name is None else os_name) == "nt":
         local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         p = Path(local_app) / "ExamScan"
+    elif (sys.platform if platform_name is None else platform_name) == "darwin":
+        p = Path.home() / "Library" / "Application Support" / "ExamScan"
     else:
-        p = Path.home() / ".local" / "share" / "ExamScan"
+        xdg_data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        p = Path(xdg_data) / "ExamScan"
     p.mkdir(parents=True, exist_ok=True)
     return p
 

@@ -161,9 +161,27 @@ def _wait_and_log_ready(ui_url: str, health_url: str, timeout_sec: float = 120.0
         time.sleep(0.5)
 
 
+def get_state_dir(
+    platform_name: Optional[str] = None,
+    os_name: Optional[str] = None,
+) -> Path:
+    override = os.environ.get("EXAMSCAN_STATE_DIR", "").strip()
+    if override:
+        p = Path(override)
+    elif (os.name if os_name is None else os_name) == "nt":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        p = Path(local_app) / "ExamScan"
+    elif (sys.platform if platform_name is None else platform_name) == "darwin":
+        p = Path.home() / "Library" / "Application Support" / "ExamScan"
+    else:
+        xdg_data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        p = Path(xdg_data) / "ExamScan"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def _get_desktop_log_path() -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    log_dir = Path(local_app_data) / "ExamScan" / "logs"
+    log_dir = get_state_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     return log_dir / "desktop_server.log"
 
@@ -246,10 +264,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     log_path = _get_desktop_log_path()
     _configure_headless_stdio(log_path)
 
-    # Ensure working directory is writable for logs/db when installed under Program Files or LocalAppData
+    # Ensure working directory is writable (macOS .app bundle Contents/MacOS is read-only)
     if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).resolve().parent
-        os.chdir(exe_dir)
+        if sys.platform == "darwin":
+            os.chdir(get_state_dir())
+        else:
+            exe_dir = Path(sys.executable).resolve().parent
+            os.chdir(exe_dir)
 
     mode, opts = parse_launch_args(argv=argv)
 

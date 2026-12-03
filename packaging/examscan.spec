@@ -1,10 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller --onedir spec for ExamScan OCR v2."""
 
+import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 ROOT = Path(SPECPATH).parent
+IS_DARWIN = sys.platform == "darwin"
+APP_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 datas = [
     (str(ROOT / "VERSION"), "."),
@@ -12,8 +15,7 @@ datas = [
     (str(ROOT / "configs"), "configs"),
     (str(ROOT / "ocr_v2" / "assets"), "ocr_v2/assets"),
     (str(ROOT / "ocr_v2" / "templates"), "ocr_v2/templates"),
-    (str(ROOT / "packaging" / "examscan.ico"), "packaging"),
-    (str(ROOT / "packaging" / "win_tray.py"), "packaging"),
+    (str(ROOT / "packaging" / ("examscan.icns" if IS_DARWIN else "examscan.ico")), "packaging"),
     (str(ROOT / "packaging" / "updater.py"), "packaging"),
     (str(ROOT / "packaging" / "control_panel.py"), "packaging"),
     # Production UI assets only (exclude dev labeler, test PDFs, serve.py)
@@ -26,6 +28,8 @@ datas = [
     (str(ROOT / "models" / "registry.json"), "models"),
     (str(ROOT / "models" / "PP-OCRv6_medium_rec_onnx"), "models/PP-OCRv6_medium_rec_onnx"),
 ]
+if not IS_DARWIN:
+    datas.append((str(ROOT / "packaging" / "win_tray.py"), "packaging"))
 
 datas += collect_data_files("onnxruntime")
 datas += collect_data_files("pypdfium2") + collect_data_files("pypdfium2_raw")
@@ -72,6 +76,8 @@ excludes = [
     "experiments",
     "ocr",
 ]
+if IS_DARWIN:
+    excludes.extend(["win32api", "win32con", "win32gui", "pywintypes", "win_tray"])
 
 a = Analysis(
     [str(ROOT / "packaging" / "desktop_launcher.py")],
@@ -99,7 +105,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
-    icon=str(ROOT / "packaging" / "examscan.ico"),
+    icon=str(ROOT / "packaging" / ("examscan.icns" if IS_DARWIN else "examscan.ico")),
 )
 
 coll = COLLECT(
@@ -111,3 +117,21 @@ coll = COLLECT(
     upx_exclude=[],
     name="examscan_ocr",
 )
+
+if IS_DARWIN:
+    app = BUNDLE(
+        coll,
+        name="ExamScan OCR.app",
+        icon=str(ROOT / "packaging" / "examscan.icns"),
+        bundle_identifier="com.examscan.ocr.desktop",
+        version=APP_VERSION,
+        info_plist={
+            "CFBundleName": "ExamScan OCR",
+            "CFBundleDisplayName": "ExamScan OCR",
+            "CFBundleShortVersionString": APP_VERSION,
+            "CFBundleVersion": APP_VERSION,
+            "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": "12.0",
+            "LSBackgroundOnly": False,
+        },
+    )

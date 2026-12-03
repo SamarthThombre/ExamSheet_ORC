@@ -242,3 +242,81 @@ print(f"TK_EXITED_IN={{time.monotonic() - t0:.3f}}")
     assert res.returncode == 0, f"Tk panel hung or crashed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "TK_EXITED_IN=" in res.stdout
     assert (time.monotonic() - t_start) < 4.0
+
+
+@pytest.mark.parametrize("mock_os,mock_plat", [("nt", "win32"), ("posix", "darwin"), ("posix", "linux")])
+def test_all_five_state_dirs_match_per_os(tmp_path, monkeypatch, mock_os, mock_plat):
+    import app.config as app_cfg
+    import app.routers_v2 as routers_v2
+
+    monkeypatch.delenv("EXAMSCAN_STATE_DIR", raising=False)
+    fake_local = tmp_path / "LocalAppData"
+    fake_xdg = tmp_path / "xdg_data"
+    fake_home = tmp_path / "home"
+    fake_local.mkdir(exist_ok=True)
+    fake_xdg.mkdir(exist_ok=True)
+    fake_home.mkdir(exist_ok=True)
+
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_local))
+    monkeypatch.setenv("XDG_DATA_HOME", str(fake_xdg))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    p_cfg = app_cfg.resolve_platform_data_dir(platform_name=mock_plat, os_name=mock_os)
+    p_upd = updater.get_state_dir(platform_name=mock_plat, os_name=mock_os)
+    p_dl = launcher.get_state_dir(platform_name=mock_plat, os_name=mock_os)
+    p_cp = control_panel.get_state_dir(platform_name=mock_plat, os_name=mock_os)
+    p_api = routers_v2._get_update_state_dir(platform_name=mock_plat, os_name=mock_os)
+
+    assert p_cfg == p_upd == p_dl == p_cp == p_api
+    if mock_plat == "darwin":
+        assert p_cfg == fake_home / "Library" / "Application Support" / "ExamScan"
+    elif mock_os == "nt":
+        assert p_cfg == fake_local / "ExamScan"
+    else:
+        assert p_cfg == fake_xdg / "ExamScan"
+
+
+def test_macos_open_logs_folder_and_dock_hooks(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EXAMSCAN_NO_TRAY", "1")
+    monkeypatch.setenv("EXAMSCAN_NO_BROWSER", "1")
+
+    panel = control_panel.ExamScanControlPanel(
+        host="127.0.0.1",
+        base_port=18220,
+        log_path=tmp_path / "logs" / "desktop_server.log",
+        auto_start=False,
+        auto_open_browser=False,
+    )
+
+    popen_calls = []
+    monkeypatch.setattr(panel, "_is_win_os", lambda: False)
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr(control_panel.subprocess, "Popen", lambda cmd, **kw: popen_calls.append(cmd))
+
+    panel._open_logs_folder()
+    assert len(popen_calls) == 1
+    assert popen_calls[0][0] == "open"
+    assert Path(popen_calls[0][1]) == panel.log_path.parent
+
+    src = (ROOT / "packaging" / "control_panel.py").read_text(encoding="utf-8")
+    assert "::tk::mac::Quit" in src
+    assert "::tk::mac::ReopenApplication" in src
+
+
+def test_posix_flock_single_instance_guard(tmp_path):
+    if control_panel.os.name == "nt":
+        pytest.skip("POSIX fcntl.flock test runs on macOS/Linux")
+
+    lock_file = tmp_path / "cp.lock"
+    acq1, h1 = control_panel.acquire_single_instance_mutex(lock_path=lock_file)
+    assert acq1 is True and h1 is not None
+    try:
+        acq2, h2 = control_panel.acquire_single_instance_mutex(lock_path=lock_file)
+        assert acq2 is False and h2 is None
+    finally:
+        control_panel.release_single_instance_mutex(h1)
+
+    acq3, h3 = control_panel.acquire_single_instance_mutex(lock_path=lock_file)
+    assert acq3 is True and h3 is not None
+    control_panel.release_single_instance_mutex(h3)

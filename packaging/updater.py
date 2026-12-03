@@ -10,9 +10,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.parse
@@ -22,18 +24,32 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 LATEST_JSON_URL = "https://github.com/SamarthThombre/ExamSheet_ORC/releases/latest/download/latest.json"
+LATEST_JSON_MAC_URL = "https://github.com/SamarthThombre/ExamSheet_ORC/releases/latest/download/latest-macos.json"
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$")
 
 
-def get_state_dir() -> Path:
+def get_latest_metadata_url(platform_name: Optional[str] = None) -> str:
+    plat = sys.platform if platform_name is None else platform_name
+    if plat == "darwin":
+        return LATEST_JSON_MAC_URL
+    return LATEST_JSON_URL
+
+
+def get_state_dir(
+    platform_name: Optional[str] = None,
+    os_name: Optional[str] = None,
+) -> Path:
     override = os.environ.get("EXAMSCAN_STATE_DIR", "").strip()
     if override:
         p = Path(override)
-    elif os.name == "nt":
+    elif (os.name if os_name is None else os_name) == "nt":
         local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         p = Path(local_app) / "ExamScan"
+    elif (sys.platform if platform_name is None else platform_name) == "darwin":
+        p = Path.home() / "Library" / "Application Support" / "ExamScan"
     else:
-        p = Path.home() / ".local" / "share" / "ExamScan"
+        xdg_data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        p = Path(xdg_data) / "ExamScan"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -163,6 +179,52 @@ def _validate_download_url(url: str) -> None:
     raise ValueError(f"Unsupported or insecure update URL: {url!r}")
 
 
+def _resolve_platform_asset(
+    meta: dict[str, Any],
+    latest_ver: str,
+    platform_name: Optional[str] = None,
+    machine: Optional[str] = None,
+) -> tuple[str, str, str, Any]:
+    plat = sys.platform if platform_name is None else platform_name
+    platforms = meta.get("platforms") if isinstance(meta.get("platforms"), dict) else {}
+
+    if plat == "darwin":
+        mach = (machine or platform.machine() or "").lower()
+        arch_key = "darwin-x86_64" if ("x86_64" in mach or "amd64" in mach) else "darwin-arm64"
+        mac_meta = platforms.get(arch_key) or platforms.get("darwin") or {}
+        if isinstance(mac_meta, dict) and mac_meta.get("url"):
+            installer_url = str(mac_meta.get("url") or "").strip()
+            installer_fn = str(
+                mac_meta.get("filename") or f"ExamScan-{latest_ver}-mac-arm64.dmg"
+            ).strip()
+            sha256_val = str(mac_meta.get("sha256") or "").strip().lower()
+            size_bytes = mac_meta.get("size_bytes")
+            return installer_url, installer_fn, sha256_val, size_bytes
+
+        # Top-level fallback only if metadata actually points to a .dmg/.zip/.pkg macOS asset
+        top_url = str(meta.get("installer_url") or "").strip()
+        top_fn = str(meta.get("installer_filename") or "").strip()
+        if top_url.lower().endswith(".dmg") or top_fn.lower().endswith(".dmg"):
+            return (
+                top_url,
+                top_fn or f"ExamScan-{latest_ver}-mac-arm64.dmg",
+                str(meta.get("sha256") or "").strip().lower(),
+                meta.get("size_bytes"),
+            )
+        return "", "", "", None
+
+    win_meta = platforms.get("windows") if isinstance(platforms.get("windows"), dict) else {}
+    installer_url = str(win_meta.get("url") or meta.get("installer_url") or "").strip()
+    installer_fn = str(
+        win_meta.get("filename")
+        or meta.get("installer_filename")
+        or f"ExamScanSetup-{latest_ver}.exe"
+    ).strip()
+    sha256_val = str(win_meta.get("sha256") or meta.get("sha256") or "").strip().lower()
+    size_bytes = win_meta.get("size_bytes") if win_meta.get("size_bytes") is not None else meta.get("size_bytes")
+    return installer_url, installer_fn, sha256_val, size_bytes
+
+
 def check_for_updates(
     current_version: str,
     url: Optional[str] = None,
@@ -170,8 +232,8 @@ def check_for_updates(
     force: bool = False,
 ) -> dict[str, Any]:
     """
-    Checks GitHub Release `latest.json` once and persists `update_status.json`.
-    Fails silently on offline networks so offline schools experience zero delay.
+    Checks GitHub Release metadata (`latest.json` on Windows, `latest-macos.json` on macOS)
+    once and persists `update_status.json`. Fails silently offline.
     """
     now_iso = datetime.now(timezone.utc).isoformat()
     prefs = load_prefs()
@@ -190,7 +252,7 @@ def check_for_updates(
         save_status(status)
         return status
 
-    target_url = (url or os.environ.get("EXAMSCAN_UPDATE_URL") or LATEST_JSON_URL).strip()
+    target_url = (url or os.environ.get("EXAMSCAN_UPDATE_URL") or get_latest_metadata_url()).strip()
     status = load_status(current_version)
     try:
         _validate_download_url(target_url)
@@ -210,26 +272,20 @@ def check_for_updates(
         if not isinstance(meta, dict):
             raise ValueError("Malformed latest.json payload")
 
-        win_meta = ((meta.get("platforms") or {}).get("windows") or {})
         latest_ver = str(meta.get("version") or "").strip().lstrip("v")
-        installer_url = str(win_meta.get("url") or meta.get("installer_url") or "").strip()
-        installer_fn = str(
-            win_meta.get("filename")
-            or meta.get("installer_filename")
-            or f"ExamScanSetup-{latest_ver}.exe"
-        ).strip()
-        sha256_val = str(win_meta.get("sha256") or meta.get("sha256") or "").strip().lower()
-        size_bytes = win_meta.get("size_bytes") or meta.get("size_bytes")
+        installer_url, installer_fn, sha256_val, size_bytes = _resolve_platform_asset(meta, latest_ver)
         notes = meta.get("release_notes") or []
         if not isinstance(notes, list):
             notes = [str(notes)]
 
-        newer = is_newer_version(latest_ver, current_version)
+        newer = is_newer_version(latest_ver, current_version) and bool(installer_url)
         skipped = prefs.get("skipped_version") == latest_ver
-        downloaded_path = get_updates_dir() / installer_fn
-        already_downloaded = (
+        downloaded_path = get_updates_dir() / installer_fn if installer_fn else None
+        already_downloaded = bool(
             newer
+            and downloaded_path is not None
             and downloaded_path.is_file()
+            and (size_bytes is None or downloaded_path.stat().st_size == int(size_bytes))
             and sha256_val
             and sha256_file(downloaded_path).lower() == sha256_val
         )
@@ -430,11 +486,45 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 """
 
 
+def trigger_mac_dmg_upgrade(
+    dmg_path: Path,
+    expected_sha256: Optional[str] = None,
+    expected_size_bytes: Optional[int] = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Verifies downloaded macOS `.dmg` size & SHA-256 and reveals/opens it in Finder."""
+    if not dmg_path.is_file():
+        raise FileNotFoundError(f"Verified macOS disk image not found: {dmg_path}")
+    if expected_size_bytes is not None and dmg_path.stat().st_size != int(expected_size_bytes):
+        raise ValueError(
+            f"macOS disk image size mismatch: expected {expected_size_bytes}, got {dmg_path.stat().st_size}"
+        )
+    if expected_sha256:
+        actual = sha256_file(dmg_path).lower()
+        if actual != expected_sha256.strip().lower():
+            raise ValueError("macOS disk image SHA-256 check failed immediately prior to opening.")
+    if not dry_run:
+        subprocess.Popen(
+            ["open", str(dmg_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+    return {
+        "launched": not dry_run,
+        "platform": "darwin",
+        "helper_script": None,
+        "installer_path": str(dmg_path),
+    }
+
+
 def trigger_safe_self_upgrade(
     installer_path: Path,
     api_base_url: str,
     api_key: str,
     expected_sha256: Optional[str] = None,
+    expected_size_bytes: Optional[int] = None,
     pid: Optional[int] = None,
     relaunch_exe: Optional[Path] = None,
     request_stop_fn: Optional[Callable[[], None]] = None,
@@ -443,7 +533,7 @@ def trigger_safe_self_upgrade(
 ) -> dict[str, Any]:
     """
     Safely drains active jobs, stops the running server so DB/ONNX files unlock,
-    and spawns the silent installer upgrade + relaunch helper.
+    and launches the OS-appropriate upgrade flow (Windows PowerShell installer or macOS Finder `.dmg`).
     """
     base = api_base_url.rstrip("/")
     try:
@@ -461,10 +551,29 @@ def trigger_safe_self_upgrade(
     if not installer_path.is_file():
         raise FileNotFoundError(f"Verified installer not found: {installer_path}")
 
+    if expected_size_bytes is not None and installer_path.stat().st_size != int(expected_size_bytes):
+        raise ValueError(
+            f"Installer size mismatch: expected {expected_size_bytes}, got {installer_path.stat().st_size}"
+        )
+
     if expected_sha256:
         actual = sha256_file(installer_path).lower()
         if actual != expected_sha256.strip().lower():
             raise ValueError("Installer SHA-256 check failed immediately prior to execution.")
+
+    if sys.platform == "darwin" and not _is_windows():
+        mac_res = trigger_mac_dmg_upgrade(
+            dmg_path=installer_path,
+            expected_sha256=expected_sha256,
+            expected_size_bytes=expected_size_bytes,
+            dry_run=dry_run,
+        )
+        status = load_status(cur_ver)
+        status.update({"download_state": "ready_to_install", "error": None})
+        save_status(status)
+        if request_stop_fn is not None:
+            request_stop_fn()
+        return mac_res
 
     status = load_status(cur_ver)
     status.update({"download_state": "installing", "error": None})
@@ -579,6 +688,7 @@ def process_pending_update_command(
                 api_base_url=cmd.get("api_base_url") or api_base_url,
                 api_key=api_key,
                 expected_sha256=status.get("sha256"),
+                expected_size_bytes=status.get("size_bytes"),
                 relaunch_exe=relaunch_exe,
                 request_stop_fn=request_stop_fn,
                 dry_run=dry_run,

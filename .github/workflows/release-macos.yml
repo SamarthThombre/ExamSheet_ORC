@@ -1,0 +1,155 @@
+name: ExamScan macOS Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: examscan-macos-release
+  cancel-in-progress: false
+
+jobs:
+  ci-macos:
+    name: Verify Sync & CI Suite (macOS arm64)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Ensure Tkinter is available
+        run: python -c "import tkinter" 2>/dev/null || brew install python-tk@3.13
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-prod.txt
+          pip install pytest httpx pandas
+
+      - name: Verify version sync, docs & JS syntax
+        run: |
+          python scripts/check_version_sync.py
+          python scripts/check_doc_paths.py
+          node --check frontend/app.js
+
+      - name: Run ExamScan CI checks
+        run: python scripts/run_ci.py
+
+  build-macos:
+    name: Build & Publish macOS arm64 .dmg
+    needs: ci-macos
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read & validate release version
+        id: meta
+        run: |
+          ver="$(tr -d '[:space:]' < VERSION)"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag_ver="${{ github.ref_name }}"
+            tag_ver="${tag_ver#v}"
+            if [ "$tag_ver" != "$ver" ]; then
+              echo "Tag version '$tag_ver' does not match VERSION '$ver'."
+              exit 1
+            fi
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Ensure Tkinter is available
+        run: python -c "import tkinter" 2>/dev/null || brew install python-tk@3.13
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-prod.txt
+          pip install pyinstaller
+
+      - name: Build .app bundle, ad-hoc sign, build .dmg & verify mounted .dmg smoke suite
+        env:
+          RUN_DMG_SMOKE: "1"
+        run: |
+          chmod +x packaging/macos/build_mac_dmg.sh "packaging/macos/Start ExamScan.command" "packaging/macos/Stop ExamScan.command"
+          bash packaging/macos/build_mac_dmg.sh "${{ steps.meta.outputs.version }}"
+
+      - name: Layer 3 pre-upload macOS artifact verification
+        run: |
+          ver="${{ steps.meta.outputs.version }}"
+          dmg="dist/installer/ExamScan-${ver}-mac-arm64.dmg"
+          test -f "$dmg"
+          size_bytes="$(stat -f%z "$dmg")"
+          if [ "$size_bytes" -lt 52428800 ]; then
+            echo "ERROR: DMG size unexpectedly small ($size_bytes bytes)"
+            exit 1
+          fi
+          actual_sha="$(shasum -a 256 "$dmg" | awk '{print $1}')"
+          python - "$dmg" "$actual_sha" "$size_bytes" << 'PY'
+          import json, sys
+          dmg_path, sha, sz = sys.argv[1], sys.argv[2].lower(), int(sys.argv[3])
+          with open("dist/installer/latest-macos.json", "r", encoding="utf-8") as f:
+              meta = json.load(f)
+          assert meta["sha256"].lower() == sha, f"sha mismatch: {meta['sha256']} != {sha}"
+          assert int(meta["size_bytes"]) == sz, f"size mismatch: {meta['size_bytes']} != {sz}"
+          mac = meta["platforms"]["darwin-arm64"]
+          assert mac["sha256"].lower() == sha and int(mac["size_bytes"]) == sz
+          with open("dist/installer/SHA256SUMS-macos.txt", "r", encoding="utf-8") as f:
+              line = f.read().strip()
+          assert line.startswith(sha), f"SHA256SUMS-macos.txt mismatch: {line}"
+          print(f"Layer 3 macOS artifact gate PASSED ({sz} bytes, sha256={sha})")
+          PY
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExamScan-macOS-arm64-${{ steps.meta.outputs.version }}
+          path: |
+            dist/installer/ExamScan-${{ steps.meta.outputs.version }}-mac-arm64.dmg
+            dist/installer/SHA256SUMS-macos.txt
+            dist/installer/latest-macos.json
+          if-no-files-found: error
+
+      - name: Upload macOS release assets atomically (isolated manifests)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="${{ steps.meta.outputs.version }}"
+          tag="${{ steps.meta.outputs.tag }}"
+          dmg="dist/installer/ExamScan-${ver}-mac-arm64.dmg"
+          sums="dist/installer/SHA256SUMS-macos.txt"
+          latest="dist/installer/latest-macos.json"
+
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            if [ "${{ github.ref_type }}" = "tag" ]; then
+              gh release create "$tag" --title "ExamScan Desktop ${tag}" --draft --generate-notes
+            else
+              gh release create "$tag" --title "ExamScan Desktop ${tag}" --generate-notes
+            fi
+          fi
+
+          # Strictly upload .dmg first, checksums second, and latest-macos.json LAST
+          gh release upload "$tag" "$dmg" --clobber
+          gh release upload "$tag" "$sums" --clobber
+          gh release upload "$tag" "$latest" --clobber

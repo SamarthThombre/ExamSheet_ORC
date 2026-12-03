@@ -503,10 +503,99 @@ def test_updater_sends_nocache_headers(tmp_path, monkeypatch):
 
 
 def test_release_workflow_single_tag_trigger_and_atomic_publish():
-    wf = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    assert "tags:" in wf and '"v*"' in wf
-    assert "branches:" not in wf, "release.yml must not trigger duplicate builds on main pushes"
-    assert "draft: true" in wf and "draft: false" in wf
+    win_wf = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    mac_wf = (ROOT / ".github" / "workflows" / "release-macos.yml").read_text(encoding="utf-8")
+
+    for wf_name, wf in (("release.yml", win_wf), ("release-macos.yml", mac_wf)):
+        assert "tags:" in wf and '"v*"' in wf, f"{wf_name} must trigger on v* tags"
+        assert "branches:" not in wf, f"{wf_name} must not trigger duplicate builds on main pushes"
+
+    assert "draft: true" in win_wf and "draft: false" in win_wf
+    assert "ExamScanSetup-" in win_wf and "latest.json" in win_wf and "SHA256SUMS.txt" in win_wf
+    assert "latest-macos.json" not in win_wf and ".dmg" not in win_wf
+
+    assert "ExamScan-" in mac_wf and "-mac-arm64.dmg" in mac_wf
+    assert "latest-macos.json" in mac_wf and "SHA256SUMS-macos.txt" in mac_wf
+    # macOS workflow must never overwrite Windows manifests or setup installers
+    assert "ExamScanSetup-" not in mac_wf
+    assert "latest.json" not in mac_wf.replace("latest-macos.json", "")
+
+
+def test_macos_updater_isolation_and_dmg_upgrade(tmp_path, monkeypatch):
+    import subprocess
+
+    state_dir = tmp_path / "state"
+    serve_dir = tmp_path / "remote"
+    serve_dir.mkdir()
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
+
+    dmg_path = serve_dir / "ExamScan-9.9.9-mac-arm64.dmg"
+    dmg_bytes = b"UDIF-DMG-MOCK-PAYLOAD" * 128
+    dmg_path.write_bytes(dmg_bytes)
+
+    latest_mac, sums_mac = write_release_metadata(
+        version="9.9.9",
+        installer_path=dmg_path,
+        out_dir=serve_dir,
+        platform_key="darwin-arm64",
+        out_prefix="macos",
+    )
+    assert latest_mac.name == "latest-macos.json"
+    assert sums_mac.name == "SHA256SUMS-macos.txt"
+
+    assert updater.get_latest_metadata_url("darwin") == updater.LATEST_JSON_MAC_URL
+    assert updater.get_latest_metadata_url("win32") == updater.LATEST_JSON_URL
+
+    # Ensure Windows-only metadata NEVER feeds darwin updates
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr(updater, "_is_windows", lambda: False)
+    win_only_meta = {
+        "version": "9.9.9",
+        "installer_url": "https://github.com/SamarthThombre/ExamSheet_ORC/releases/download/v9.9.9/ExamScanSetup-9.9.9.exe",
+        "installer_filename": "ExamScanSetup-9.9.9.exe",
+        "platforms": {"windows": {"url": "https://example.com/ExamScanSetup-9.9.9.exe"}},
+    }
+    url_mac, fn_mac, _, _ = updater._resolve_platform_asset(win_only_meta, "9.9.9", platform_name="darwin", machine="arm64")
+    assert url_mac == "" and fn_mac == ""
+
+    # Serve latest-macos.json via loopback HTTP and verify check -> download -> macOS open upgrade
+    srv, base_url = _serve_directory(serve_dir)
+    try:
+        meta_json = json.loads(latest_mac.read_text(encoding="utf-8"))
+        meta_json["installer_url"] = f"{base_url}/{dmg_path.name}"
+        meta_json["platforms"]["darwin-arm64"]["url"] = f"{base_url}/{dmg_path.name}"
+        meta_json["platforms"]["darwin"]["url"] = f"{base_url}/{dmg_path.name}"
+        latest_mac.write_text(json.dumps(meta_json), encoding="utf-8")
+
+        res = updater.check_for_updates("2.6.1", url=f"{base_url}/latest-macos.json", force=True)
+        assert res["update_available"] is True
+        assert res["installer_filename"] == dmg_path.name
+        assert int(res["size_bytes"]) == len(dmg_bytes)
+
+        downloaded = updater.download_and_verify_installer(res)
+        assert downloaded.is_file() and downloaded.name == dmg_path.name
+
+        popen_calls = []
+        monkeypatch.setattr(updater, "_query_local_json", lambda *a, **k: {"current_version": "2.6.1", "active_jobs": 0})
+        monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: popen_calls.append(cmd))
+
+        up_res = updater.trigger_safe_self_upgrade(
+            installer_path=downloaded,
+            api_base_url="http://127.0.0.1:8000",
+            api_key=ADMIN_DEFAULT_KEY,
+            expected_sha256=res["sha256"],
+            expected_size_bytes=res["size_bytes"],
+            dry_run=False,
+        )
+        assert up_res["platform"] == "darwin"
+        assert up_res["helper_script"] is None
+        assert len(popen_calls) == 1
+        assert popen_calls[0][0] == "open"
+        assert Path(popen_calls[0][1]) == downloaded
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 

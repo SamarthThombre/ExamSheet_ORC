@@ -102,80 +102,14 @@ jobs:
       - name: Build PyInstaller desktop bundle
         run: pyinstaller --noconfirm packaging/examscan.spec
 
-      - name: Headless executable smoke test (isolated C:\Windows\Temp)
+      - name: Run Layer 2 packaged executable smoke & eval suite
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
-          $sandbox = Join-Path "C:\Windows\Temp" ("examscan_ci_smoke_" + [guid]::NewGuid().ToString("N").Substring(0,8))
-          $localApp = Join-Path $sandbox "LocalAppData"
-          $tmpDir = Join-Path $sandbox "Tmp"
-          New-Item -ItemType Directory -Force -Path $localApp, $tmpDir | Out-Null
-
-          $exePath = Resolve-Path "dist\examscan_ocr\examscan_ocr.exe"
-          $port = 18042
-
-          $psi = New-Object System.Diagnostics.ProcessStartInfo
-          $psi.FileName = $exePath.Path
-          $psi.WorkingDirectory = "C:\Windows\Temp"
-          $psi.UseShellExecute = $false
-          $psi.EnvironmentVariables["PORT"] = "$port"
-          $psi.EnvironmentVariables["LOCALAPPDATA"] = $localApp
-          $psi.EnvironmentVariables["TEMP"] = $tmpDir
-          $psi.EnvironmentVariables["TMP"] = $tmpDir
-          $psi.EnvironmentVariables["EXAMSCAN_NO_TRAY"] = "1"
-          $psi.EnvironmentVariables["EXAMSCAN_NO_BROWSER"] = "1"
-          $psi.EnvironmentVariables["EXAMSCAN_DISABLE_UPDATE_CHECK"] = "1"
-
-          $proc = [System.Diagnostics.Process]::Start($psi)
-          try {
-            $base = "http://127.0.0.1:$port"
-            $readyOk = $false
-            for ($i = 0; $i -lt 45; $i++) {
-              if ($proc.HasExited) {
-                throw "examscan_ocr.exe exited prematurely with code $($proc.ExitCode)"
-              }
-              try {
-                $r = Invoke-RestMethod -Uri "$base/ready" -TimeoutSec 2
-                if ($r.status -eq "ready" -and $r.checksums_verified -eq $true) {
-                  $readyOk = $true
-                  break
-                }
-              } catch {}
-              Start-Sleep -Seconds 1
-            }
-            if (-not $readyOk) {
-              throw "/ready did not report ready + checksums_verified within 45s"
-            }
-
-            $h = Invoke-RestMethod -Uri "$base/health" -TimeoutSec 5
-            if ($h.version -ne $ver) {
-              throw "/health version '$($h.version)' != '$ver'"
-            }
-
-            $ui = Invoke-WebRequest -Uri "$base/ui/" -UseBasicParsing -TimeoutSec 5
-            if ($ui.StatusCode -ne 200 -or $ui.Content -notmatch "ExamScan") {
-              throw "/ui/ check failed"
-            }
-
-            $upd = Invoke-RestMethod -Uri "$base/v2/system/update-status" -TimeoutSec 5
-            if ($upd.current_version -ne $ver) {
-              throw "/v2/system/update-status version mismatch: $($upd.current_version)"
-            }
-
-            # Verify drain-shutdown engages cleanly and then stop the detached server process
-            $drain = Invoke-RestMethod -Method Post -Uri "$base/v2/jobs/drain-shutdown" -Headers @{ "X-API-Key" = "ep_admin_master_secret_key_deploy2" } -TimeoutSec 5
-            if ($drain.status -ne "shutting_down") {
-              throw "Unexpected /v2/jobs/drain-shutdown response: $($drain | ConvertTo-Json -Compress)"
-            }
-            if (-not $proc.HasExited) {
-              $proc.Kill()
-              $proc.WaitForExit(5000) | Out-Null
-            }
-            Write-Host "Headless .exe smoke test PASSED on port $port (version $ver)."
-          } finally {
-            if ($proc -and -not $proc.HasExited) { $proc.Kill() }
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $sandbox
-          }
+          python scripts/smoke_test_packaged_app.py `
+            --binary "dist\examscan_ocr\examscan_ocr.exe" `
+            --version "$ver" `
+            --cwd "C:\Windows\Temp"
 
       - name: Compile Inno Setup installer
         shell: pwsh
@@ -187,13 +121,33 @@ jobs:
           }
 
       - name: Generate SHA256SUMS.txt and latest.json
+        shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
           python scripts/generate_release_metadata.py `
             --version "$ver" `
             --installer "dist/installer/ExamScanSetup-$ver.exe" `
             --repo "${{ github.repository }}"
+
+      - name: Layer 3 pre-upload Windows artifact verification
         shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $exePath = "dist/installer/ExamScanSetup-$ver.exe"
+          $exe = Get-Item $exePath
+          if ($exe.Length -lt 50MB) {
+            throw "Installer size unexpectedly small ($($exe.Length) bytes)"
+          }
+          $actualHash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLower()
+          $meta = Get-Content -Raw "dist/installer/latest.json" | ConvertFrom-Json
+          if ($meta.sha256.ToLower() -ne $actualHash -or [int64]$meta.size_bytes -ne $exe.Length) {
+            throw "latest.json mismatch against $exePath"
+          }
+          $sumsLine = (Get-Content -Raw "dist/installer/SHA256SUMS.txt").Trim()
+          if (-not $sumsLine.StartsWith($actualHash)) {
+            throw "SHA256SUMS.txt mismatch against $exePath"
+          }
+          Write-Host "Layer 3 Windows artifact gate PASSED ($($exe.Length) bytes, sha256=$actualHash)"
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4

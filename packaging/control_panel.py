@@ -95,46 +95,113 @@ def find_free_port(host: str, base_port: int = 8000, span: int = 11) -> int:
     return int(base_port)
 
 
-def acquire_single_instance_mutex(name: str = MUTEX_NAME) -> tuple[bool, Any]:
-    """Returns (acquired, handle). On Windows uses a named Win32 mutex."""
-    if os.name != "nt":
-        return True, None
+def get_state_dir(
+    platform_name: Optional[str] = None,
+    os_name: Optional[str] = None,
+) -> Path:
+    override = os.environ.get("EXAMSCAN_STATE_DIR", "").strip()
+    if override:
+        p = Path(override)
+    elif (os.name if os_name is None else os_name) == "nt":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        p = Path(local_app) / "ExamScan"
+    elif (sys.platform if platform_name is None else platform_name) == "darwin":
+        p = Path.home() / "Library" / "Application Support" / "ExamScan"
+    else:
+        xdg_data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        p = Path(xdg_data) / "ExamScan"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def acquire_single_instance_mutex(
+    name: str = MUTEX_NAME,
+    lock_path: Optional[Path] = None,
+) -> tuple[bool, Any]:
+    """
+    Returns (acquired, handle).
+    On Windows uses a named Win32 mutex; on macOS/Linux uses a non-blocking fcntl.flock file lock.
+    """
+    if os.name == "nt":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.CreateMutexW(None, False, str(name))
+            last_err = kernel32.GetLastError()
+            # ERROR_ALREADY_EXISTS == 183
+            if last_err == 183:
+                if handle:
+                    kernel32.CloseHandle(handle)
+                return False, None
+            return True, handle
+        except Exception:
+            return True, None
     try:
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.CreateMutexW(None, False, str(name))
-        last_err = kernel32.GetLastError()
-        # ERROR_ALREADY_EXISTS == 183
-        if last_err == 183:
-            if handle:
-                kernel32.CloseHandle(handle)
+        import fcntl
+
+        lock_file = Path(lock_path) if lock_path else (get_state_dir() / ".control_panel.lock")
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        fp = open(lock_file, "a+", encoding="utf-8")
+        try:
+            fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fp.seek(0)
+            fp.truncate()
+            fp.write(str(os.getpid()))
+            fp.flush()
+            return True, fp
+        except OSError:
+            fp.close()
             return False, None
-        return True, handle
     except Exception:
         return True, None
 
 
 def release_single_instance_mutex(handle: Any) -> None:
-    if os.name == "nt" and handle:
+    if not handle:
+        return
+    if os.name == "nt":
         try:
             ctypes.windll.kernel32.CloseHandle(handle)
         except Exception:
             pass
+        return
+    try:
+        import fcntl
+
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+    except Exception:
+        pass
 
 
 def focus_existing_panel(window_title: str = PANEL_WINDOW_TITLE) -> bool:
-    if os.name != "nt":
-        return False
-    try:
-        user32 = ctypes.windll.user32
-        hwnd = user32.FindWindowW(None, window_title)
-        if not hwnd:
+    if os.name == "nt":
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = user32.FindWindowW(None, window_title)
+            if not hwnd:
+                return False
+            SW_RESTORE = 9
+            user32.ShowWindow(hwnd, SW_RESTORE)
+            user32.SetForegroundWindow(hwnd)
+            return True
+        except Exception:
             return False
-        SW_RESTORE = 9
-        user32.ShowWindow(hwnd, SW_RESTORE)
-        user32.SetForegroundWindow(hwnd)
-        return True
-    except Exception:
-        return False
+    if sys.platform == "darwin":
+        try:
+            res = subprocess.run(
+                ["osascript", "-e", 'tell application "ExamScan OCR" to activate'],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+    return False
 
 
 def format_update_summary(status: Optional[dict[str, Any]], current_version: str) -> tuple[str, str]:
@@ -200,8 +267,7 @@ class ExamScanControlPanel:
         self.api_key = api_key or os.environ.get("ADMIN_API_KEY", "ep_admin_master_secret_key_deploy2")
         self.version = get_app_version_string()
 
-        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        self.state_dir = Path(os.environ.get("EXAMSCAN_STATE_DIR") or (Path(local_app) / "ExamScan"))
+        self.state_dir = get_state_dir()
         self.log_path = log_path or (self.state_dir / "logs" / "desktop_server.log")
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.db_path = self.state_dir / "jobs.db"
@@ -230,7 +296,7 @@ class ExamScanControlPanel:
 
         self.updater_mod = _load_local_module("examscan_updater", "updater.py")
         self.tray_cls = None
-        if os.environ.get("EXAMSCAN_NO_TRAY", "").lower() not in {"1", "true", "yes"}:
+        if os.name == "nt" and os.environ.get("EXAMSCAN_NO_TRAY", "").lower() not in {"1", "true", "yes"}:
             tray_mod = _load_local_module("examscan_win_tray", "win_tray.py")
             self.tray_cls = getattr(tray_mod, "WindowsTrayApp", None) if tray_mod else None
         self.tray_app = None
@@ -581,6 +647,7 @@ class ExamScanControlPanel:
                     api_base_url=self.api_base_url,
                     api_key=self.api_key,
                     expected_sha256=status.get("sha256"),
+                    expected_size_bytes=status.get("size_bytes"),
                     pid=os.getpid(),
                     relaunch_exe=relaunch_exe,
                     request_stop_fn=lambda: self._enqueue("force_quit", None),
@@ -847,10 +914,17 @@ class ExamScanControlPanel:
             font=("Consolas", 8),
         ).pack(side="left")
         ttk.Button(footer, text="Exit App", command=lambda: self.request_exit(force=False)).pack(side="right")
-        ttk.Button(footer, text="Hide to Tray", command=self.hide_to_tray).pack(side="right", padx=(0, 6))
+        hide_label = "Hide to Tray" if self.tray_cls is not None else "Hide Window"
+        ttk.Button(footer, text=hide_label, command=self.hide_to_tray).pack(side="right", padx=(0, 6))
 
         # Per User Preference A1: [X] prompts and exits completely
         root.protocol("WM_DELETE_WINDOW", lambda: self.request_exit(force=False))
+        if sys.platform == "darwin":
+            try:
+                root.createcommand("::tk::mac::Quit", lambda: self.request_exit(force=False))
+                root.createcommand("::tk::mac::ReopenApplication", self.show_window)
+            except Exception:
+                pass
 
         if self.start_minimized:
             root.withdraw()
@@ -963,11 +1037,21 @@ class ExamScanControlPanel:
         else:
             self.start_server()
 
+    def _is_win_os(self) -> bool:
+        return os.name == "nt"
+
+    def _open_path_in_os(self, target: Path) -> None:
+        if self._is_win_os():
+            os.startfile(str(target))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(["xdg-open", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def _open_logs_folder(self) -> None:
         try:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            if os.name == "nt":
-                os.startfile(str(self.log_path.parent))
+            self._open_path_in_os(self.log_path.parent)
         except Exception:
             pass
 
@@ -976,8 +1060,7 @@ class ExamScanControlPanel:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             if not self.log_path.exists():
                 self.log_path.write_text("", encoding="utf-8")
-            if os.name == "nt":
-                os.startfile(str(self.log_path))
+            self._open_path_in_os(self.log_path)
         except Exception:
             pass
 

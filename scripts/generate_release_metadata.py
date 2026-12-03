@@ -55,6 +55,7 @@ def build_latest_metadata(
     repo: str = DEFAULT_REPO,
     changelog_path: Path = ROOT / "CHANGELOG.md",
     min_supported_version: str = "2.0.0",
+    platform_key: str = "windows",
 ) -> dict:
     version = version.strip().lstrip("v")
     tag = f"v{version}"
@@ -66,6 +67,16 @@ def build_latest_metadata(
     if not notes:
         notes = [f"ExamScan Desktop {tag} maintenance release."]
 
+    platform_entry = {
+        "url": download_url,
+        "filename": filename,
+        "sha256": digest,
+        "size_bytes": size_bytes,
+    }
+    platforms = {platform_key: platform_entry}
+    if platform_key.startswith("darwin"):
+        platforms["darwin"] = platform_entry
+
     return {
         "version": version,
         "tag": tag,
@@ -76,14 +87,7 @@ def build_latest_metadata(
         "sha256": digest,
         "size_bytes": size_bytes,
         "release_notes": notes,
-        "platforms": {
-            "windows": {
-                "url": download_url,
-                "filename": filename,
-                "sha256": digest,
-                "size_bytes": size_bytes,
-            }
-        },
+        "platforms": platforms,
     }
 
 
@@ -93,6 +97,8 @@ def write_release_metadata(
     out_dir: Path | None = None,
     repo: str = DEFAULT_REPO,
     changelog_path: Path = ROOT / "CHANGELOG.md",
+    platform_key: str = "windows",
+    out_prefix: str = "",
 ) -> tuple[Path, Path]:
     dest_dir = out_dir or installer_path.parent
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -101,21 +107,25 @@ def write_release_metadata(
         installer_path=installer_path,
         repo=repo,
         changelog_path=changelog_path,
+        platform_key=platform_key,
     )
-    latest_path = dest_dir / "latest.json"
+    suffix = f"-{out_prefix.strip('-')}" if out_prefix.strip("-") else ""
+    latest_path = dest_dir / f"latest{suffix}.json"
     latest_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
-    sums_path = dest_dir / "SHA256SUMS.txt"
+    sums_path = dest_dir / f"SHA256SUMS{suffix}.txt"
     sums_path.write_text(f"{meta['sha256']}  {installer_path.name}\n", encoding="utf-8")
     return latest_path, sums_path
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate latest.json and SHA256SUMS.txt for release")
+    parser = argparse.ArgumentParser(description="Generate release metadata JSON and SHA256SUMS for release")
     parser.add_argument("--version", default=None, help="Version string (defaults to VERSION file)")
-    parser.add_argument("--installer", required=True, help="Path to built ExamScanSetup-<ver>.exe")
+    parser.add_argument("--installer", required=True, help="Path to built installer (.exe or .dmg)")
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub owner/repo slug")
     parser.add_argument("--out-dir", default=None, help="Output directory (defaults to installer folder)")
+    parser.add_argument("--platform", default="windows", help="Platform key (windows, darwin-arm64, darwin-x86_64)")
+    parser.add_argument("--out-prefix", default="", help="Optional output suffix (e.g. macos -> latest-macos.json)")
     args = parser.parse_args()
 
     version = (args.version or (ROOT / "VERSION").read_text(encoding="utf-8")).strip().lstrip("v")
@@ -129,6 +139,8 @@ def main() -> int:
         installer_path=installer,
         out_dir=out_dir,
         repo=args.repo,
+        platform_key=args.platform,
+        out_prefix=args.out_prefix,
     )
     print(f"Wrote {latest_path}")
     print(f"Wrote {sums_path}")
