@@ -159,7 +159,26 @@ jobs:
             dist/installer/latest.json
           if-no-files-found: error
 
+      - name: Check if release is already published
+        id: release_state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $alreadyPublished = "false"
+          try {
+            $raw = & gh release view "$tag" --json isDraft -q .isDraft 2>$null
+            if ($LASTEXITCODE -eq 0 -and "$raw".Trim().ToLower() -eq "false") {
+              $alreadyPublished = "true"
+            }
+          } catch {
+            $alreadyPublished = "false"
+          }
+          "already_published=$alreadyPublished" >> $env:GITHUB_OUTPUT
+
       - name: Upload installer assets to draft release
+        if: steps.release_state.outputs.already_published != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
@@ -170,6 +189,25 @@ jobs:
             dist/installer/ExamScanSetup-${{ steps.meta.outputs.version }}.exe
             dist/installer/SHA256SUMS.txt
             dist/installer/latest.json
+
+      - name: Upload installer assets to already-published release (latest.json LAST)
+        if: steps.release_state.outputs.already_published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          foreach ($asset in @(
+            "dist/installer/ExamScanSetup-$ver.exe",
+            "dist/installer/SHA256SUMS.txt",
+            "dist/installer/latest.json"
+          )) {
+            & gh release upload "$tag" "$asset" --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release upload failed for $asset with exit code $LASTEXITCODE"
+            }
+          }
 
       - name: Publish release atomically
         uses: softprops/action-gh-release@v2

@@ -386,9 +386,14 @@ def test_windows_windowless_parent_powershell_spawn_survives_exit(tmp_path):
         pytest.skip("pythonw.exe unavailable in test Python environment")
 
     marker = tmp_path / "spawn_survived.txt"
+    marker_tmp = tmp_path / "spawn_survived.txt.tmp"
     ps_script = tmp_path / "child_check.ps1"
     ps_script.write_text(
-        f"Start-Sleep -Milliseconds 300\nSet-Content -LiteralPath '{marker}' -Value 'PS_SURVIVED_OK' -Encoding UTF8\n",
+        (
+            "Start-Sleep -Milliseconds 300\n"
+            f"Set-Content -LiteralPath '{marker_tmp}' -Value 'PS_SURVIVED_OK' -Encoding UTF8\n"
+            f"Move-Item -Force -LiteralPath '{marker_tmp}' -Destination '{marker}'\n"
+        ),
         encoding="utf-8",
     )
 
@@ -414,12 +419,21 @@ os._exit(0)
     rc = proc.wait(timeout=10)
     assert rc == 0
 
+    content = ""
     deadline = time.monotonic() + 10.0
-    while time.monotonic() < deadline and not marker.exists():
+    while time.monotonic() < deadline:
+        if marker.is_file():
+            try:
+                text = marker.read_text(encoding="utf-8")
+                if "PS_SURVIVED_OK" in text:
+                    content = text
+                    break
+            except OSError:
+                pass
         time.sleep(0.15)
 
     assert marker.is_file(), "PowerShell child exited prematurely under pythonw parent!"
-    assert "PS_SURVIVED_OK" in marker.read_text(encoding="utf-8")
+    assert "PS_SURVIVED_OK" in content
 
 
 def test_updater_rejects_truncated_download_by_size_bytes(tmp_path, monkeypatch):
@@ -522,9 +536,37 @@ def test_release_workflow_single_tag_trigger_and_atomic_publish():
     assert "RUN_APP_SMOKE" in mac_wf and "RUN_DMG_SMOKE" in mac_wf
     assert "smoke_test_packaged_app.py" in mac_build_sh and "smoke_test_packaged_app.py" in win_wf
     assert "latest-macos.json" in mac_wf and "SHA256SUMS-macos.txt" in mac_wf
+    assert "already_published" in win_wf
+    assert "--draft=false" in mac_wf
     # macOS workflow must never overwrite Windows manifests or setup installers
     assert "ExamScanSetup-" not in mac_wf
     assert "latest.json" not in mac_wf.replace("latest-macos.json", "")
+
+    from packaging.markers import Marker
+
+    req_lines = [
+        ln.strip()
+        for ln in (ROOT / "requirements-prod.txt").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#") and ln.strip().lower().startswith("onnxruntime")
+    ]
+    for env in (
+        {"sys_platform": "win32", "platform_machine": "AMD64"},
+        {"sys_platform": "linux", "platform_machine": "x86_64"},
+        {"sys_platform": "darwin", "platform_machine": "arm64"},
+        {"sys_platform": "darwin", "platform_machine": "x86_64"},
+    ):
+        matched = [
+            ln.split(";", 1)[0].strip()
+            for ln in req_lines
+            if ";" not in ln or Marker(ln.split(";", 1)[1].strip()).evaluate(env)
+        ]
+        assert len(matched) == 1, f"Expected exactly 1 onnxruntime requirement for {env}, got {matched}"
+    x64_req = [
+        ln.split(";", 1)[0].strip()
+        for ln in req_lines
+        if ";" not in ln or Marker(ln.split(";", 1)[1].strip()).evaluate({"sys_platform": "darwin", "platform_machine": "x86_64"})
+    ][0]
+    assert x64_req == "onnxruntime==1.23.2"
 
 
 def test_macos_updater_isolation_and_dmg_upgrade(tmp_path, monkeypatch):

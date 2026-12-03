@@ -1,8 +1,8 @@
 {
   "milestone": "DEPLOY-2c_FREEZE",
   "version": "2.7.0",
-  "generated_at_utc": "2026-12-03T19:47:56.675822+00:00",
-  "manifest_hash": "9febe981315fa79bdc9efffddc090464d4284dbb03e08259d0bbd7d04b1cf3df",
+  "generated_at_utc": "2026-12-03T20:24:28.735971+00:00",
+  "manifest_hash": "61822a16f138d0100c918d11e58c80d394347fa3ace7b56f724c36e349f5d9fa",
   "file_count": 45,
   "files": {
     "app/__init__.py": "b71dc8ad273ff5ea29e9854320b441e8424bb049fa96841f29219032ced192bf",
@@ -47,7 +47,7 @@
     "configs/formats/format_v2.yaml": "85db095871e51669e648ce59b899ddf57c8c6322d763e44c9e51cb2c84e57d06",
     "models/PP-OCRv6_medium_rec_onnx/inference.onnx": "9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba",
     "models/manifest.json": "b2275f34a6b0ba41faa96de3a9bf803508246932be0895ebc549846dc55b7fef",
-    "requirements-prod.txt": "2c38f222e9265045ceaa173fcb47ccb175861fe23e3e667b44f962adaf9566c8",
+    "requirements-prod.txt": "17d6b93b1b360a04fc9b1108c7b5741d89aa095083d8bb2cd40a92d850fb6815",
     "Dockerfile": "2625cb29c50c8c8c20850238bf603365474bd15c217d2b398a3219fdae801097",
     "VERSION": "362148d7721ad4a1bb64981ff8d604ef7f4d22267ea8845042f54f90940f24fd"
   }

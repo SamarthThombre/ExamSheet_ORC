@@ -223,15 +223,39 @@ jobs:
           sums="dist/installer/SHA256SUMS-macos.txt"
           latest="dist/installer/latest-macos.json"
 
+          created_here=0
           if ! gh release view "$tag" >/dev/null 2>&1; then
             if [ "${{ github.ref_type }}" = "tag" ]; then
-              gh release create "$tag" --title "ExamScan Desktop ${tag}" --draft --generate-notes
+              if gh release create "$tag" --title "ExamScan Desktop ${tag}" --draft --generate-notes >/dev/null 2>&1; then
+                created_here=1
+              fi
             else
-              gh release create "$tag" --title "ExamScan Desktop ${tag}" --generate-notes
+              if gh release create "$tag" --title "ExamScan Desktop ${tag}" --generate-notes >/dev/null 2>&1; then
+                created_here=1
+              fi
             fi
+          fi
+
+          # Wait briefly in case the parallel Windows release workflow created the release concurrently
+          release_ready=0
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              release_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$release_ready" -ne 1 ]; then
+            echo "ERROR: Release $tag does not exist or is unreachable after retry."
+            exit 1
           fi
 
           # Strictly upload both .dmg installers first, combined checksums second, and latest-macos.json LAST
           gh release upload "$tag" "$dmg_arm" "$dmg_x64" --clobber
           gh release upload "$tag" "$sums" --clobber
           gh release upload "$tag" "$latest" --clobber
+
+          # If this workflow created a draft release itself, publish it once all macOS assets are verified uploaded
+          if [ "$created_here" -eq 1 ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            gh release edit "$tag" --draft=false --latest
+          fi
