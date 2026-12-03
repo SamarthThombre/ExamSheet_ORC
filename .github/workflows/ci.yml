@@ -8,12 +8,20 @@ on:
 
 jobs:
   test:
-    name: CI (${{ matrix.os }})
+    name: CI (${{ matrix.os }} / ${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-14]
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+          - os: windows-latest
+            arch: x86_64
+          - os: macos-14
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -25,7 +33,7 @@ jobs:
           cache: "pip"
 
       - name: Ensure Tkinter on macOS (if missing)
-        if: matrix.os == 'macos-14'
+        if: startsWith(matrix.os, 'macos-')
         run: |
           python -c "import tkinter" 2>/dev/null || brew install python-tk@3.13
 

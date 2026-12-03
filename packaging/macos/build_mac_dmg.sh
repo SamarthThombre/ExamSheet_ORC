@@ -5,11 +5,15 @@ ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
 
 VERSION="${1:-$(tr -d '[:space:]' < VERSION)}"
-ARCH_RAW="$(uname -m)"
-if [ "$ARCH_RAW" = "arm64" ] || [ "$ARCH_RAW" = "aarch64" ]; then
-  ARCH="arm64"
+if [ -n "${TARGET_ARCH:-}" ]; then
+  ARCH="$TARGET_ARCH"
 else
-  ARCH="x86_64"
+  ARCH_RAW="$(uname -m)"
+  if [ "$ARCH_RAW" = "arm64" ] || [ "$ARCH_RAW" = "aarch64" ]; then
+    ARCH="arm64"
+  else
+    ARCH="x86_64"
+  fi
 fi
 
 echo "=== Building ExamScan OCR v${VERSION} for macOS (${ARCH}) ==="
@@ -36,6 +40,11 @@ fi
 echo "=== Ad-hoc code signing ${APP_BUNDLE} ==="
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+if [ "${RUN_APP_SMOKE:-${RUN_DMG_SMOKE:-0}}" = "1" ]; then
+  echo "=== Running Layer 2 smoke suite against signed .app bundle ==="
+  python3 scripts/smoke_test_packaged_app.py --binary "$APP_BIN" --version "$VERSION"
+fi
 
 echo "=== Staging .dmg layout ==="
 cp -R "$APP_BUNDLE" dist/dmg_stage/
@@ -67,15 +76,19 @@ test -L "${MOUNT_DIR}/Applications"
 test -x "${MOUNT_DIR}/ExamScan OCR.app/Contents/MacOS/examscan_ocr"
 
 if [ "${RUN_DMG_SMOKE:-0}" = "1" ]; then
-  echo "=== Running packaged binary smoke suite directly from mounted .dmg ==="
-  python3 scripts/smoke_test_packaged_app.py --binary "${MOUNT_DIR}/ExamScan OCR.app/Contents/MacOS/examscan_ocr"
+  echo "=== Running Layer 2 smoke suite directly from mounted .dmg ==="
+  python3 scripts/smoke_test_packaged_app.py \
+    --binary "${MOUNT_DIR}/ExamScan OCR.app/Contents/MacOS/examscan_ocr" \
+    --version "$VERSION"
 fi
 
-echo "=== Generating latest-macos.json and SHA256SUMS-macos.txt ==="
-python3 scripts/generate_release_metadata.py \
-  --version "$VERSION" \
-  --installer "$DMG_PATH" \
-  --platform "darwin-${ARCH}" \
-  --out-prefix "macos"
+if [ "${SKIP_METADATA:-0}" != "1" ]; then
+  echo "=== Generating single-arch latest-macos.json and SHA256SUMS-macos.txt ==="
+  python3 scripts/generate_release_metadata.py \
+    --version "$VERSION" \
+    --installer "$DMG_PATH" \
+    --platform "darwin-${ARCH}" \
+    --out-prefix "macos"
+fi
 
-ls -lh "$DMG_PATH" dist/installer/latest-macos.json dist/installer/SHA256SUMS-macos.txt
+ls -lh "$DMG_PATH"

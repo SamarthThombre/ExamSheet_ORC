@@ -191,26 +191,30 @@ def _resolve_platform_asset(
     if plat == "darwin":
         mach = (machine or platform.machine() or "").lower()
         arch_key = "darwin-x86_64" if ("x86_64" in mach or "amd64" in mach) else "darwin-arm64"
-        mac_meta = platforms.get(arch_key) or platforms.get("darwin") or {}
+        has_arch_specific = ("darwin-arm64" in platforms) or ("darwin-x86_64" in platforms)
+        mac_meta = platforms.get(arch_key) if has_arch_specific else platforms.get("darwin")
         if isinstance(mac_meta, dict) and mac_meta.get("url"):
             installer_url = str(mac_meta.get("url") or "").strip()
+            if installer_url.lower().endswith(".exe"):
+                return "", "", "", None
             installer_fn = str(
-                mac_meta.get("filename") or f"ExamScan-{latest_ver}-mac-arm64.dmg"
+                mac_meta.get("filename") or f"ExamScan-{latest_ver}-mac-{arch_key.split('-', 1)[1]}.dmg"
             ).strip()
             sha256_val = str(mac_meta.get("sha256") or "").strip().lower()
             size_bytes = mac_meta.get("size_bytes")
             return installer_url, installer_fn, sha256_val, size_bytes
 
-        # Top-level fallback only if metadata actually points to a .dmg/.zip/.pkg macOS asset
-        top_url = str(meta.get("installer_url") or "").strip()
-        top_fn = str(meta.get("installer_filename") or "").strip()
-        if top_url.lower().endswith(".dmg") or top_fn.lower().endswith(".dmg"):
-            return (
-                top_url,
-                top_fn or f"ExamScan-{latest_ver}-mac-arm64.dmg",
-                str(meta.get("sha256") or "").strip().lower(),
-                meta.get("size_bytes"),
-            )
+        # Top-level fallback only when no darwin-* entries exist and URL is actually a .dmg
+        if not has_arch_specific:
+            top_url = str(meta.get("installer_url") or "").strip()
+            top_fn = str(meta.get("installer_filename") or "").strip()
+            if top_url.lower().endswith(".dmg") or top_fn.lower().endswith(".dmg"):
+                return (
+                    top_url,
+                    top_fn or f"ExamScan-{latest_ver}-mac-{arch_key.split('-', 1)[1]}.dmg",
+                    str(meta.get("sha256") or "").strip().lower(),
+                    meta.get("size_bytes"),
+                )
         return "", "", "", None
 
     win_meta = platforms.get("windows") if isinstance(platforms.get("windows"), dict) else {}

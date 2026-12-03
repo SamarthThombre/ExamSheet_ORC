@@ -13,8 +13,8 @@ All notable changes to the Exam Paper OCR Extractor project will be documented i
 - **macOS `.app` & `.dmg` Packaging (`packaging/examscan.spec`, `packaging/examscan.icns`, `packaging/macos/`)**:
   - Generated Apple `.icns` app icon, added macOS `BUNDLE(ExamScan OCR.app)` configuration with HiDPI plist flags, and added `build_mac_dmg.sh` + `Start ExamScan.command` / `Stop ExamScan.command` with ad-hoc `codesign`.
 - **Isolated CI, macOS Release & Shared Layer 2 Binary Verification (`.github/workflows/`, `scripts/smoke_test_packaged_app.py`, `tests_v2/`)**:
-  - Expanded `.github/workflows/ci.yml` to `[ubuntu-latest, windows-latest, macos-14]`.
-  - Kept `.github/workflows/release.yml` Windows-only and added independent `.github/workflows/release-macos.yml` (`arm64` `.dmg`, uploading `.dmg` -> `SHA256SUMS-macos.txt` -> `latest-macos.json` last).
+  - Expanded `.github/workflows/ci.yml` matrix to `[ubuntu-latest, windows-latest, macos-14, macos-15-intel]`.
+  - Kept `.github/workflows/release.yml` Windows-only and added independent `.github/workflows/release-macos.yml` building both Apple Silicon (`arm64` / `macos-14`) and Intel (`x86_64` / `macos-15-intel`) `.dmg` bundles, running `smoke_test_packaged_app.py` against both `.app` and mounted `.dmg`, and uploading combined `SHA256SUMS-macos.txt` + `latest-macos.json` strictly last.
   - Enforced shared `smoke_test_packaged_app.py` (Windows `.exe` & mounted macOS `.dmg`) and added CPU-pinned ONNX / synthetic parity tests (`test_cross_platform_parity.py`).
 
 ## [2.6.1] - 2026-12-02 (Instant Control Panel & Tray Exit Fix)

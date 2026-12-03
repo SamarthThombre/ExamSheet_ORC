@@ -15,8 +15,16 @@ concurrency:
 
 jobs:
   ci-macos:
-    name: Verify Sync & CI Suite (macOS arm64)
-    runs-on: macos-14
+    name: Verify Sync & CI Suite (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -51,9 +59,17 @@ jobs:
         run: python scripts/run_ci.py
 
   build-macos:
-    name: Build & Publish macOS arm64 .dmg
+    name: Build & Verify macOS (${{ matrix.arch }})
     needs: ci-macos
-    runs-on: macos-14
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -88,56 +104,122 @@ jobs:
           pip install -r requirements-prod.txt
           pip install pyinstaller
 
-      - name: Build .app bundle, ad-hoc sign, build .dmg & verify mounted .dmg smoke suite
+      - name: Build .app bundle, ad-hoc sign, build .dmg & verify both .app and mounted .dmg smoke suites
         env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          RUN_APP_SMOKE: "1"
           RUN_DMG_SMOKE: "1"
+          SKIP_METADATA: "1"
         run: |
           chmod +x packaging/macos/build_mac_dmg.sh "packaging/macos/Start ExamScan.command" "packaging/macos/Stop ExamScan.command"
           bash packaging/macos/build_mac_dmg.sh "${{ steps.meta.outputs.version }}"
 
-      - name: Layer 3 pre-upload macOS artifact verification
+      - name: Verify built .dmg byte size
         run: |
           ver="${{ steps.meta.outputs.version }}"
-          dmg="dist/installer/ExamScan-${ver}-mac-arm64.dmg"
+          dmg="dist/installer/ExamScan-${ver}-mac-${{ matrix.arch }}.dmg"
           test -f "$dmg"
           size_bytes="$(stat -f%z "$dmg")"
           if [ "$size_bytes" -lt 52428800 ]; then
             echo "ERROR: DMG size unexpectedly small ($size_bytes bytes)"
             exit 1
           fi
-          actual_sha="$(shasum -a 256 "$dmg" | awk '{print $1}')"
-          python - "$dmg" "$actual_sha" "$size_bytes" << 'PY'
-          import json, sys
-          dmg_path, sha, sz = sys.argv[1], sys.argv[2].lower(), int(sys.argv[3])
-          with open("dist/installer/latest-macos.json", "r", encoding="utf-8") as f:
-              meta = json.load(f)
-          assert meta["sha256"].lower() == sha, f"sha mismatch: {meta['sha256']} != {sha}"
-          assert int(meta["size_bytes"]) == sz, f"size mismatch: {meta['size_bytes']} != {sz}"
-          mac = meta["platforms"]["darwin-arm64"]
-          assert mac["sha256"].lower() == sha and int(mac["size_bytes"]) == sz
-          with open("dist/installer/SHA256SUMS-macos.txt", "r", encoding="utf-8") as f:
-              line = f.read().strip()
-          assert line.startswith(sha), f"SHA256SUMS-macos.txt mismatch: {line}"
-          print(f"Layer 3 macOS artifact gate PASSED ({sz} bytes, sha256={sha})")
-          PY
+          echo "Built $dmg ($size_bytes bytes)"
 
-      - name: Upload macOS artifact
+      - name: Upload per-architecture macOS .dmg artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ExamScan-macOS-arm64-${{ steps.meta.outputs.version }}
+          name: ExamScan-macOS-${{ matrix.arch }}-${{ steps.meta.outputs.version }}
+          path: dist/installer/ExamScan-${{ steps.meta.outputs.version }}-mac-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+
+  publish-macos:
+    name: Generate Combined Manifest & Publish macOS Release
+    needs: build-macos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read release version & tag
+        id: meta
+        run: |
+          ver="$(tr -d '[:space:]' < VERSION)"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Download arm64 & x86_64 macOS .dmg artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ExamScan-macOS-*-${{ steps.meta.outputs.version }}
+          path: dist/installer
+          merge-multiple: true
+
+      - name: Generate combined latest-macos.json and SHA256SUMS-macos.txt
+        run: |
+          ver="${{ steps.meta.outputs.version }}"
+          dmg_arm="dist/installer/ExamScan-${ver}-mac-arm64.dmg"
+          dmg_x64="dist/installer/ExamScan-${ver}-mac-x86_64.dmg"
+          test -f "$dmg_arm" && test -f "$dmg_x64"
+          python scripts/generate_release_metadata.py \
+            --version "$ver" \
+            --repo "${{ github.repository }}" \
+            --out-dir "dist/installer" \
+            --out-prefix "macos" \
+            --asset "darwin-arm64=$dmg_arm" \
+            --asset "darwin-x86_64=$dmg_x64"
+
+      - name: Layer 3 pre-upload dual-arch macOS artifact verification
+        run: |
+          ver="${{ steps.meta.outputs.version }}"
+          python - "$ver" << 'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+
+          ver = sys.argv[1]
+          base = Path("dist/installer")
+          arm_dmg = base / f"ExamScan-{ver}-mac-arm64.dmg"
+          x64_dmg = base / f"ExamScan-{ver}-mac-x86_64.dmg"
+          meta = json.loads((base / "latest-macos.json").read_text(encoding="utf-8"))
+          sums_lines = [ln.strip() for ln in (base / "SHA256SUMS-macos.txt").read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+          for key, dmg in (("darwin-arm64", arm_dmg), ("darwin-x86_64", x64_dmg)):
+              assert dmg.is_file(), f"Missing {dmg}"
+              sz = dmg.stat().st_size
+              assert sz >= 52428800, f"DMG too small: {dmg} ({sz} bytes)"
+              sha = hashlib.sha256(dmg.read_bytes()).hexdigest().lower()
+              entry = meta["platforms"][key]
+              assert entry["filename"] == dmg.name
+              assert entry["sha256"].lower() == sha
+              assert int(entry["size_bytes"]) == sz
+              assert any(ln == f"{sha}  {dmg.name}" for ln in sums_lines), f"Missing checksum line for {dmg.name}"
+              print(f"Layer 3 VERIFIED {key}: {dmg.name} ({sz} bytes, sha256={sha})")
+          PY
+
+      - name: Upload combined macOS metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExamScan-macOS-Combined-${{ steps.meta.outputs.version }}
           path: |
             dist/installer/ExamScan-${{ steps.meta.outputs.version }}-mac-arm64.dmg
+            dist/installer/ExamScan-${{ steps.meta.outputs.version }}-mac-x86_64.dmg
             dist/installer/SHA256SUMS-macos.txt
             dist/installer/latest-macos.json
           if-no-files-found: error
 
-      - name: Upload macOS release assets atomically (isolated manifests)
+      - name: Upload both .dmg installers, SHA256SUMS-macos.txt, and latest-macos.json LAST
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ver="${{ steps.meta.outputs.version }}"
           tag="${{ steps.meta.outputs.tag }}"
-          dmg="dist/installer/ExamScan-${ver}-mac-arm64.dmg"
+          dmg_arm="dist/installer/ExamScan-${ver}-mac-arm64.dmg"
+          dmg_x64="dist/installer/ExamScan-${ver}-mac-x86_64.dmg"
           sums="dist/installer/SHA256SUMS-macos.txt"
           latest="dist/installer/latest-macos.json"
 
@@ -149,7 +231,7 @@ jobs:
             fi
           fi
 
-          # Strictly upload .dmg first, checksums second, and latest-macos.json LAST
-          gh release upload "$tag" "$dmg" --clobber
+          # Strictly upload both .dmg installers first, combined checksums second, and latest-macos.json LAST
+          gh release upload "$tag" "$dmg_arm" "$dmg_x64" --clobber
           gh release upload "$tag" "$sums" --clobber
           gh release upload "$tag" "$latest" --clobber
