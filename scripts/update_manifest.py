@@ -1,0 +1,71 @@
+"""
+scripts/update_manifest.py: Rebuilds manifest.json deterministically from the
+streamlined Format 1 production file tree in examscan_format1_v3.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def collect_production_files(root: Path = ROOT) -> list[Path]:
+    candidates: list[Path] = []
+    for folder in ("app", "ocr_v2"):
+        for p in sorted((root / folder).rglob("*")):
+            if p.is_file() and "__pycache__" not in p.parts:
+                if p.suffix in {".py", ".png", ".json"}:
+                    candidates.append(p)
+    for rel in (
+        "configs/classes.txt",
+        "configs/data.yaml",
+        "configs/formats/format_original.yaml",
+        "models/PP-OCRv6_medium_rec_onnx/inference.onnx",
+        "models/manifest.json",
+        "requirements-prod.txt",
+        "Dockerfile",
+        "VERSION",
+    ):
+        p = root / rel
+        if p.exists() and p.is_file():
+            candidates.append(p)
+    return sorted(set(candidates), key=lambda x: x.relative_to(root).as_posix())
+
+
+def main() -> int:
+    ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    files_map: dict[str, str] = {}
+    for p in collect_production_files(ROOT):
+        rel = p.relative_to(ROOT).as_posix()
+        files_map[rel] = sha256_file(p)
+
+    canonical_payload = json.dumps(files_map, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    manifest_hash = hashlib.sha256(canonical_payload).hexdigest()
+
+    manifest = {
+        "milestone": "FORMAT1_STREAMLINED_V3",
+        "version": ver,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "manifest_hash": manifest_hash,
+        "file_count": len(files_map),
+        "files": files_map,
+    }
+    (ROOT / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"Updated manifest.json: version={ver}, file_count={len(files_map)}, manifest_hash={manifest_hash}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

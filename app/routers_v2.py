@@ -268,9 +268,11 @@ def process_sheet_bytes(
     if loc_res is not None and loc_res.normalised_image is not None:
         img = loc_res.normalised_image
 
-    # 3. Format detection
+    # 3. Single Canonical 1600w Resize + Format Detection
     t1 = time.perf_counter()
-    fmt_res = pipeline.detector.identify(img)
+    can_bgr, _ = pipeline.normaliser.resize_to_canonical_width(img)
+    can_gray = cv2.cvtColor(can_bgr, cv2.COLOR_BGR2GRAY) if can_bgr.ndim == 3 else can_bgr
+    fmt_res = pipeline.detector.identify(img, can_gray=can_gray)
     format_id = fmt_res.format_id
     fmt_cfg = pipeline.configs.get(format_id)
     t_fmt = (time.perf_counter() - t1) * 1000.0
@@ -345,54 +347,87 @@ def process_sheet_bytes(
         else (True if enable_m7_rules is None else bool(enable_m7_rules))
     )
 
-    # 4. Alignment
+    # 4. Alignment (reuses pre-resized canonical image when unflipped)
     t2 = time.perf_counter()
     align_res = pipeline.normaliser.align_page(
         img,
         format_id=format_id,
         format_config=fmt_cfg,
         align_mode="comb_center",
+        pre_can=can_bgr,
+        pre_can_gray=can_gray,
     )
+    work_can = align_res.image if (align_res.image is not None and align_res.image.size > 0) else can_bgr
+    gt_can = getattr(align_res, "oriented_canonical", None)
+    if gt_can is None or gt_can.size == 0:
+        gt_can = can_bgr
     t_align = (time.perf_counter() - t2) * 1000.0
 
-    # 5. Field cropping
+    # 5. Field cropping (single oriented, aligned canvas)
     t3 = time.perf_counter()
     crops = pipeline.cropper.crop_fields(
-        align_res.image,
+        work_can,
         format_id=format_id,
         format_config=fmt_cfg,
         comb_box=align_res.comb_box,
         alignment_score=align_res.quality_score,
     )
-    t_crop = (time.perf_counter() - t3) * 1000.0
-
-    # 6. Reading
-    t4 = time.perf_counter()
     e_crop_res = crops.get("enrollment_no")
     s_crop_res = crops.get("subject_code")
     e_crop = e_crop_res.crop if e_crop_res else None
     s_crop = s_crop_res.crop if s_crop_res else None
     e_status = e_crop_res.status if e_crop_res else "MISSING"
-    s_status = s_crop_res.status if s_crop_res else "MISSING"
-    read_res = pipeline.reader.read_fields(
-        e_crop,
-        s_crop,
-        format_id,
-        fmt_cfg,
-        enrol_crop_status=e_status,
-        subj_crop_status=s_status,
-    )
-    e_res = read_res.fields.get("enrollment_no")
-    s_res = read_res.fields.get("subject_code")
 
-    s_m7_res = None
+    sc_l = None
     if use_m7 and fmt_cfg and "subject_code" in fmt_cfg.get("fields", {}):
-        c_can_s, _ = pipeline.normaliser.resize_to_canonical_width(img)
-        sc_l, _, sc_r, _ = crop_subject_code_single_line(c_can_s, format_id, cfg=fmt_cfg)
-        s_m7_res = pipeline.reader.read_subject_code_m7(
-            sc_l, sc_r, is_format_b=(format_id == "format_v2"), cfg=fmt_cfg
-        )
+        sc_l, _, _, _ = crop_subject_code_single_line(work_can, format_id, cfg=fmt_cfg)
+
+    gt_crop = None
+    match_score = 1.0
+    tm_norm_box = None
+    gt_clipped = False
+    if extract_total_marks:
+        if use_m7:
+            gt_crop, match_score, (gx1, gy1, gx2, gy2) = extract_total_crop_m7(
+                gt_can, format_id, tmpl_a=pipeline.cropper.tmpl_a, cfg=fmt_cfg
+            )
+            gt_box_src = gt_can
+            if (gt_crop is None or match_score < 0.50) and work_can is not gt_can:
+                wc_crop, wc_score, wc_box = extract_total_crop_m7(
+                    work_can, format_id, tmpl_a=pipeline.cropper.tmpl_a, cfg=fmt_cfg
+                )
+                if wc_crop is not None and (gt_crop is None or wc_score > match_score):
+                    gt_crop, match_score, (gx1, gy1, gx2, gy2) = wc_crop, wc_score, wc_box
+                    gt_box_src = work_can
+            tm_norm_box = _norm_box(gx1, gy1, gx2, gy2, gt_box_src.shape[1], gt_box_src.shape[0])
+            edge_crop = gt_box_src[gy1:gy2, gx1:gt_box_src.shape[1]] if (gt_crop is not None and gy2 > gy1) else gt_crop
+            gt_clipped = check_total_clipped(edge_crop, touched_page_edge=(gx2 >= int(0.99 * gt_box_src.shape[1])), cfg=fmt_cfg)
+        else:
+            gt_crop_res = crops.get("grand_total")
+            gt_crop = gt_crop_res.crop if gt_crop_res else None
+            if gt_crop_res and gt_crop_res.roi_fraction:
+                tm_norm_box = [round(float(v), 4) for v in gt_crop_res.roi_fraction]
+    t_crop = (time.perf_counter() - t3) * 1000.0
+
+    # 6. Consolidated Pass 1: single batched ONNX call across all header fields
+    t4 = time.perf_counter()
+    hdr_res = pipeline.reader.read_header_batch(
+        enrol_crop=e_crop,
+        enrol_crop_status=e_status,
+        subj_crop=s_crop,
+        subj_m7_crop=sc_l,
+        format_config=fmt_cfg,
+        gt_crop=gt_crop,
+        gt_clipped=gt_clipped,
+        extract_total_marks=extract_total_marks,
+        use_m7=use_m7,
+    )
     t_read = (time.perf_counter() - t4) * 1000.0
+
+    e_res = hdr_res["enrollment_no"]
+    s_res = hdr_res["subject_code"]
+    s_m7_res = hdr_res["subject_m7"]
+    tm_res = hdr_res["total_marks"]
 
     e_raw_reasons = e_res.review_reasons if e_res else ["MISSING_ENROLMENT_FIELD"]
     s_raw_reasons = s_res.review_reasons if s_res else ["MISSING_SUBJECT_CODE_FIELD"]
@@ -411,111 +446,95 @@ def process_sheet_bytes(
     e_rescan, e_review, e_clean = classify_flags(e_raw_reasons)
     s_rescan, s_review, s_clean = classify_flags(s_raw_reasons)
 
-    # 7. Total marks reading
-    tm_res = None
-    gt_crop = None
-    match_score = 1.0
-    tm_norm_box = None
-    if extract_total_marks:
-        if use_m7:
-            c_can_gt, _ = pipeline.normaliser.resize_to_canonical_width(img)
-            gt_crop, match_score, (gx1, gy1, gx2, gy2) = extract_total_crop_m7(
-                c_can_gt, format_id, tmpl_a=pipeline.cropper.tmpl_a, tmpl_b=pipeline.cropper.tmpl_b, cfg=fmt_cfg
-            )
-            tm_norm_box = _norm_box(gx1, gy1, gx2, gy2, c_can_gt.shape[1], c_can_gt.shape[0])
-            is_b = (format_id == "format_v2")
-            edge_crop = c_can_gt[gy1:gy2, gx1:c_can_gt.shape[1]] if (not is_b and gt_crop is not None and gy2 > gy1) else gt_crop
-            ic = check_total_clipped(edge_crop, touched_page_edge=(gx2 >= int(0.99 * c_can_gt.shape[1])), cfg=fmt_cfg) if not is_b else False
-            tm_res = pipeline.reader.read_total_marks_m7(gt_crop, is_clipped=ic, is_format_b=is_b, cfg=fmt_cfg)
-            # B3: Smart aligned fallback for Format A when unaligned GT crop missed, clipped, or returned single digit
-            if (not is_b) and align_res.comb_box is not None and align_res.image is not None:
-                cur_val = tm_res.get("value") if tm_res else None
-                if cur_val is None or cur_val < 10:
-                    al_crop, al_score, (al_gx1, al_gy1, al_gx2, al_gy2) = extract_total_crop_m7(
-                        align_res.image, format_id, tmpl_a=pipeline.cropper.tmpl_a, tmpl_b=pipeline.cropper.tmpl_b, cfg=fmt_cfg
-                    )
-                    if al_crop is not None:
-                        al_edge_crop = align_res.image[al_gy1:al_gy2, al_gx1:align_res.image.shape[1]] if al_gy2 > al_gy1 else al_crop
-                        al_ic = check_total_clipped(al_edge_crop, touched_page_edge=(al_gx2 >= int(0.99 * align_res.image.shape[1])), cfg=fmt_cfg)
-                        al_tm = pipeline.reader.read_total_marks_m7(al_crop, is_clipped=al_ic, is_format_b=False, cfg=fmt_cfg)
-                        al_val = al_tm.get("value") if al_tm else None
-                        if al_val is not None and (cur_val is None or (cur_val < 10 and al_val >= 10 and not al_ic)):
-                            gt_crop, match_score, tm_res = al_crop, al_score, al_tm
-                            tm_norm_box = _norm_box(al_gx1, al_gy1, al_gx2, al_gy2, align_res.image.shape[1], align_res.image.shape[0])
-            if tm_res is not None:
-                if (gt_crop is None or match_score < 0.40):
-                    if "LOW_TEMPLATE_CONFIDENCE" not in tm_res.get("flags", []):
-                        tm_res.setdefault("flags", []).append("LOW_TEMPLATE_CONFIDENCE")
-                if has_skew:
-                    if "EXCESSIVE_SKEW" not in tm_res.get("flags", []):
-                        tm_res.setdefault("flags", []).append("EXCESSIVE_SKEW")
-        else:
-            gt_crop_res = crops.get("grand_total")
-            gt_crop = gt_crop_res.crop if gt_crop_res else None
-            if gt_crop_res and gt_crop_res.roi_fraction:
-                tm_norm_box = [round(float(v), 4) for v in gt_crop_res.roi_fraction]
-            tm_res = pipeline.reader.read_total_marks(gt_crop)
-            if has_skew and tm_res is not None:
-                if "EXCESSIVE_SKEW" not in tm_res.get("flags", []):
-                    tm_res.setdefault("flags", []).append("EXCESSIVE_SKEW")
+    if extract_total_marks and tm_res is not None:
+        if use_m7 and (gt_crop is None or match_score < 0.40):
+            if "LOW_TEMPLATE_CONFIDENCE" not in tm_res.get("flags", []):
+                tm_res.setdefault("flags", []).append("LOW_TEMPLATE_CONFIDENCE")
+        if has_skew:
+            if "EXCESSIVE_SKEW" not in tm_res.get("flags", []):
+                tm_res.setdefault("flags", []).append("EXCESSIVE_SKEW")
 
-    # 8. Question marks extraction (Phase 2)
+    # 8. Consolidated Pass 2: Question marks extraction (<= 1 ONNX batch)
     q_marks_list = None
     marks_sum_dict = None
     q_norm_boxes: Dict[str, List[float]] = {}
+    q_meta_cached: Optional[Dict[str, Any]] = None
     t_qmarks = 0.0
     if extract_question_marks and phase in ("full", "phase2") and fmt_cfg and "question_marks" in fmt_cfg.get("fields", {}):
         t_q0 = time.perf_counter()
-        c_can, _ = pipeline.normaliser.resize_to_canonical_width(img)
-        q_crops, q_bboxes, q_meta = pipeline.table_detector.extract_table_cells(c_can, format_id, fmt_cfg)
-        c_can_h, c_can_w = c_can.shape[:2]
+        q_crops, q_bboxes, q_meta = pipeline.table_detector.extract_table_cells(work_can, format_id, fmt_cfg)
+        q_meta_cached = q_meta
+        c_can_h, c_can_w = work_can.shape[:2]
         if len(q_bboxes) == 5:
             for bj, box in enumerate(q_bboxes):
                 nb = _norm_box(box[0], box[1], box[2], box[3], c_can_w, c_can_h)
                 if nb:
                     q_norm_boxes[f"q{bj + 1}"] = nb
-        
+
         q_vals = []
         q_flags_list = []
         q_marks_list = []
-        
+
         if q_meta.get("status") == "OK" and len(q_crops) == 5:
             max_m = fmt_cfg["fields"]["question_marks"].get("max_marks_per_question", 14.0)
             m7_c_cfg = fmt_cfg["fields"]["question_marks"].get("m7_cell_rules", {})
-            is_b = (format_id == "format_v2")
-            q_crops_rec = (
-                [apply_crop_remedy(c, pad_pct=float(m7_c_cfg.get("crop_pad_pct", 0.0)), remove_border=True) for c in q_crops]
-                if (use_m7 and m7_c_cfg.get("remove_border", False))
-                else q_crops
-            )
             bw = m7_c_cfg.get("min_batch_width", 256) if use_m7 else 320
-            q_inp = pipeline.cell_reader.preprocess_crops(q_crops_rec, min_batch_width=bw)
-            q_out = pipeline.ort_session.run(None, {"x": q_inp})[0]
-            q_preds = pipeline.cell_reader.decode_predictions(q_out)
+            crossed_flags = [False] * 5
+            vis_det_flags = [False] * 5
+            batch_q_crops: List[np.ndarray] = []
+            batch_q_indices: List[int] = []
+
             for j in range(5):
-                raw_text, conf = q_preds[j]
-                if use_m7:
+                crop_j = q_crops[j]
+                if use_m7 and detect_crossed_out_cell(crop_j, cfg=m7_c_cfg):
+                    crossed_flags[j] = True
+                    continue
+                if use_m7 and m7_c_cfg.get("enable_visual_stacked_fraction", True):
+                    v_det, s_crop = detect_visual_stacked_fraction(crop_j, cfg=m7_c_cfg)
+                    if v_det:
+                        vis_det_flags[j] = True
+                        batch_q_crops.append(s_crop)
+                        batch_q_indices.append(j)
+                        continue
+                rec_c = (
+                    apply_crop_remedy(crop_j, pad_pct=float(m7_c_cfg.get("crop_pad_pct", 0.0)), remove_border=True)
+                    if (use_m7 and m7_c_cfg.get("remove_border", False))
+                    else crop_j
+                )
+                if rec_c.ndim == 3:
+                    rec_c = cv2.cvtColor(cv2.cvtColor(rec_c, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+                batch_q_crops.append(rec_c)
+                batch_q_indices.append(j)
+
+            q_out = None
+            q_preds_map: Dict[int, tuple] = {}
+            q_out_idx_map: Dict[int, int] = {}
+            if batch_q_crops:
+                q_inp = pipeline.cell_reader.preprocess_crops(batch_q_crops, min_batch_width=bw)
+                q_out = pipeline.ort_session.run(None, {"x": q_inp})[0]
+                decoded_q = pipeline.cell_reader.decode_predictions(q_out)
+                for b_idx, j_orig in enumerate(batch_q_indices):
+                    q_preds_map[j_orig] = decoded_q[b_idx]
+                    q_out_idx_map[j_orig] = b_idx
+
+            for j in range(5):
+                if crossed_flags[j]:
+                    raw_text, conf = "", 1.0
+                    val, c_conf, flags = None, conf, ["CROSSED_OUT"]
+                else:
+                    raw_text, conf = q_preds_map.get(j, ("", 0.0))
                     crop_j = q_crops[j]
-                    if detect_crossed_out_cell(crop_j, cfg=m7_c_cfg):
-                        val, c_conf, flags = None, conf, ["CROSSED_OUT"]
-                    else:
-                        vis_det = False
-                        if not is_b and m7_c_cfg.get("enable_visual_stacked_fraction", True):
-                            vis_det, s_crop = detect_visual_stacked_fraction(crop_j, cfg=m7_c_cfg)
-                            if vis_det:
-                                s_inp = pipeline.cell_reader.preprocess_crops([s_crop], min_batch_width=160)
-                                s_out = pipeline.ort_session.run(None, {"x": s_inp})[0]
-                                raw_text, conf = pipeline.cell_reader.decode_predictions(s_out)[0]
+                    if use_m7:
                         val, c_conf, flags, _ = parse_question_cell_m7(
-                            raw_text, conf, max_marks=max_m, mode="grammar_and_overmax", visual_fraction_detected=vis_det
+                            raw_text, conf, max_marks=max_m, mode="grammar_and_overmax", visual_fraction_detected=vis_det_flags[j]
                         )
-                        if not is_b and m7_c_cfg.get("enable_unreadable_signals", True):
-                            marg = compute_ctc_top2_margin(q_out[j])
+                        if m7_c_cfg.get("enable_unreadable_signals", True) and q_out is not None and j in q_out_idx_map:
+                            marg = compute_ctc_top2_margin(q_out[q_out_idx_map[j]])
                             sigs = check_unreadable_signals(crop_j, val, flags, conf, px_val=val, top2_margin=marg, cfg=m7_c_cfg)
                             if sigs["combined_flag"] and "UNCERTAIN_READ" not in flags:
                                 flags.append("UNCERTAIN_READ")
-                else:
-                    val, c_conf, flags = parse_question_cell(raw_text, conf, max_marks=max_m)
+                    else:
+                        val, c_conf, flags = parse_question_cell(raw_text, conf, max_marks=max_m)
                 q_vals.append(val)
                 q_flags_list.append(flags)
                 q_marks_list.append({
@@ -720,8 +739,9 @@ def process_sheet_bytes(
 
     tbl_missing = False
     if fmt_cfg and "question_marks" in fmt_cfg.get("fields", {}):
-        c_can_tbl, _ = pipeline.normaliser.resize_to_canonical_width(img)
-        _, _, q_meta_chk = pipeline.table_detector.extract_table_cells(c_can_tbl, format_id, fmt_cfg)
+        q_meta_chk = q_meta_cached
+        if q_meta_chk is None:
+            _, _, q_meta_chk = pipeline.table_detector.extract_table_cells(work_can, format_id, fmt_cfg)
         if q_meta_chk.get("status") in ("UNAVAILABLE", "TABLE_NOT_FOUND", "MISSING") and q_meta_chk.get("reason") in ("HDR_ANCHOR_NOT_FOUND", "GT_ANCHOR_NOT_FOUND", "INSUFFICIENT_LINES"):
             tbl_missing = True
 

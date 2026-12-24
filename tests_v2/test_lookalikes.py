@@ -9,11 +9,12 @@ are never converted to digits and always return a flagged null across all parser
 
 import pytest
 from ocr_v2.cell_reader import parse_question_cell_m7, parse_question_cell
-from ocr_v2.reader import parse_grand_total_m7, parse_subject_code_shape_grammar
-from ocr.postprocessing.cleaning import (
+from ocr_v2.reader import (
+    parse_grand_total_m7,
+    parse_total_marks,
+    parse_subject_code_shape_grammar,
     fix_enrollment_no,
     legacy_fix_enrollment_no,
-    fix_total_marks,
 )
 
 PRINTED_WORDS_AND_HEADERS = [
@@ -46,9 +47,10 @@ def test_grand_total_parsers_reject_printed_words(text):
     assert res_m7["value"] is None, f"Expected None for {text!r}, got {res_m7['value']}"
     assert "needs_review" in res_m7["flags"], f"Expected 'needs_review' in flags for {text!r}, got {res_m7['flags']}"
 
-    # Cleaning helper
-    val_clean = fix_total_marks(text)
-    assert val_clean is None, f"Expected None for {text!r}, got {val_clean}"
+    # Standard total marks parser
+    val_std, flags_std = parse_total_marks(text, 1.0)
+    assert val_std is None, f"Expected None for {text!r}, got {val_std}"
+    assert "needs_review" in flags_std
 
 
 @pytest.mark.parametrize("text", PRINTED_WORDS_AND_HEADERS)

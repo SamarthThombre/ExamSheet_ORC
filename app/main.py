@@ -23,7 +23,6 @@ from app.schemas import (
     ExtractionResult,
     ProcessingMeta,
 )
-from app.services.ocr_service import ocr_service
 
 # Configure application logging
 logging.basicConfig(
@@ -38,7 +37,7 @@ PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent
 async def lifespan(app: FastAPI):
     """
     Application lifespan manager:
-    Warms up v2 ONNX models at startup, and optionally initializes legacy models when ENABLE_LEGACY=true.
+    Warms up v2 ONNX models at startup.
     """
     logger.info(f"Starting {settings.APP_TITLE} v{settings.APP_VERSION}...")
     try:
@@ -51,13 +50,6 @@ async def lifespan(app: FastAPI):
         logger.info("v2 ONNX models loaded and warmed up successfully.")
     except Exception as e:
         logger.warning(f"v2 warmup warning: {e}")
-
-    if os.getenv("ENABLE_LEGACY", "").lower() in ("1", "true"):
-        try:
-            ocr_service.initialize()
-            logger.info("Legacy ML inference engine loaded and ready.")
-        except Exception as e:
-            logger.warning(f"Could not initialize legacy OCR models: {e}")
 
     # Initialize authentication database
     try:
@@ -284,87 +276,11 @@ async def predict_exam_page(
     ),
 ):
     """
-    Primary OCR extraction endpoint:
-    Returns HTTP 410 Gone unless ENABLE_LEGACY=true is set.
+    Deprecated legacy endpoint (always returns HTTP 410 Gone).
     """
-    enable_legacy = os.getenv("ENABLE_LEGACY", "").lower() in ("1", "true")
-    if not enable_legacy:
-        raise HTTPException(
-            status_code=status.HTTP_410_GONE,
-            detail="Legacy endpoint /predict is deprecated. Use /v2/predict instead.",
-        )
-
-    t0 = time.perf_counter()
-    filename = file.filename or "unknown.png"
-    logger.info(f"Received extraction request for file: '{filename}'")
-
-    # 1. Validate file extension
-    ext = Path(filename).suffix.lower()
-    if ext not in settings.ALLOWED_IMAGE_EXTENSIONS:
-        logger.warning(f"Rejected file with invalid extension: '{filename}' ({ext})")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file format '{ext}'. Supported formats: {', '.join(sorted(settings.ALLOWED_IMAGE_EXTENSIONS))}",
-        )
-
-    # 2. Read and validate payload size
-    try:
-        content = await file.read()
-    except Exception as e:
-        logger.error(f"Failed to read uploaded file payload: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Could not read the uploaded file payload.",
-        )
-
-    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
-    if len(content) > max_bytes:
-        logger.warning(f"Rejected oversized payload: {len(content)} bytes (limit {max_bytes} bytes)")
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Uploaded file size ({len(content) / (1024*1024):.2f} MB) exceeds maximum allowed size of {settings.MAX_UPLOAD_SIZE_MB} MB.",
-        )
-
-    if len(content) < 100:
-        logger.warning(f"Rejected empty/truncated payload: {len(content)} bytes")
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Uploaded file payload is empty or truncated.",
-        )
-
-    # 3. Decode image in-memory
-    np_buf = np.frombuffer(content, dtype=np.uint8)
-    img = cv2.imdecode(np_buf, cv2.IMREAD_COLOR)
-
-    if img is None or img.size == 0:
-        logger.warning(f"Failed to decode image from byte buffer for '{filename}'")
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Uploaded file could not be decoded as a valid image. Ensure the image is not corrupted.",
-        )
-
-    # 4. Execute Core OCR Pipeline
-    try:
-        raw_result = ocr_service.process_image(img)
-    except Exception as e:
-        logger.error(f"OCR pipeline processing failure on '{filename}': {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to process image through the OCR pipeline.",
-        )
-
-    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
-    sheet_hash = hashlib.sha256(content[:128]).hexdigest()[:8]
-    logger.info(f"Successfully processed sheet_{sheet_hash} in {elapsed_ms}ms (needs_review={raw_result.get('needs_review')})")
-
-    return PredictResponse(
-        success=True,
-        filename=filename,
-        result=ExtractionResult(**raw_result),
-        processing=ProcessingMeta(
-            status="completed",
-            processing_time_ms=elapsed_ms,
-        ),
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Legacy endpoint /predict is removed. Use /v2/predict instead.",
     )
 
 

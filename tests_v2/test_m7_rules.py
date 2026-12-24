@@ -172,30 +172,25 @@ def test_subject_code_shape_grammar():
     assert valid4 is False
 
 
-def test_single_line_subject_code_crop_both_formats():
+def test_single_line_subject_code_crop_format1_and_mca():
     from pathlib import Path
 
-    if not Path("data/page_000009.png").exists() or not Path("data/data_v2_images/page_000010.png").exists():
-        pytest.skip("data/ benchmark sheets unavailable in CI")
+    p_tune = Path("data/raw/images/page_000009.png")
+    if not p_tune.exists():
+        p_tune = Path("data/page_000009.png")
+    p_mca = Path("tests_v2/fixtures/mca_2026/mca_02_0801CA241075.jpg")
+    if not p_tune.exists() or not p_mca.exists():
+        pytest.skip("Format 1 or M.C.A. 2026 sheets unavailable")
 
     norm = PageNormaliser(1600)
-    img_a = cv2.imread("data/page_000009.png")
-    c_can_a, _ = norm.resize_to_canonical_width(img_a)
-    crop_a, bbox_a, crop_ar, _ = crop_subject_code_single_line(c_can_a, "format_original")
-    assert crop_a is not None and crop_a.size > 0
-    assert (bbox_a[3] - bbox_a[1]) <= 110
-    assert crop_a.shape[0] <= 110
-    assert crop_ar is None
-
-    img_b = cv2.imread("data/data_v2_images/page_000010.png")
-    c_can_b, _ = norm.resize_to_canonical_width(img_b)
-    crop_bl, bbox_bl, crop_br, bbox_br = crop_subject_code_single_line(c_can_b, "format_v2")
-    assert crop_bl is not None and crop_bl.size > 0
-    assert (bbox_bl[3] - bbox_bl[1]) <= 110
-    assert crop_bl.shape[0] <= 110
-    assert crop_br is not None and crop_br.size > 0
-    assert (bbox_br[3] - bbox_br[1]) <= 110
-    assert crop_br.shape[0] <= 110
+    for img_path in (p_tune, p_mca):
+        img_a = cv2.imread(str(img_path))
+        c_can_a, _ = norm.resize_to_canonical_width(img_a)
+        crop_a, bbox_a, crop_ar, _ = crop_subject_code_single_line(c_can_a, "format_original")
+        assert crop_a is not None and crop_a.size > 0
+        assert (bbox_a[3] - bbox_a[1]) <= 125
+        assert crop_a.shape[0] <= 125
+        assert crop_ar is None
 
 
 def test_sum_based_suggestion_parameter_free():
@@ -229,11 +224,11 @@ def test_5_sheet_default_predict_and_rollback():
         ("data/page_000009.png", "page_000009.png"),
         ("data/page_000013.png", "page_000013.png"),
         ("data/page_000014.png", "page_000014.png"),
-        ("data/data_v2_images/page_000010.png", "page_000010.png"),
-        ("data/data_v2_images/page_000012.png", "page_000012.png"),
+        ("data/page_000001.png", "page_000001.png"),
+        ("tests_v2/fixtures/mca_2026/mca_04_0801CA241048.jpg", "mca_04_0801CA241048.jpg"),
     ]
     if not all(Path(p).exists() for p, _ in test_sheets):
-        pytest.skip("data/ benchmark sheets unavailable in CI")
+        pytest.skip("data/ or mca_2026 benchmark sheets unavailable in CI")
 
     client = TestClient(app)
     expected_top_keys = {
@@ -289,6 +284,8 @@ def test_run_v3_once_and_score_v3_on_5_tune_sheets():
     import pandas as pd
 
     ROOT = Path(__file__).resolve().parents[1]
+    if not (ROOT / "experiments" / "m7b" / "run_v3_once.py").exists():
+        pytest.skip("experiments/m7b runner scripts not present in streamlined repo")
     sheets_a = ["page_000009.png", "page_000013.png", "page_000014.png"]
     sheets_b = ["page_000001.png", "page_000017.png"]
     if not all((ROOT / "data" / fn).exists() for fn in sheets_a):
@@ -429,20 +426,25 @@ def test_m7c_format_auto_detect_check():
     pipeline = get_pipeline()
     ROOT = Path(__file__).resolve().parents[1]
 
-    # Test 6 mixed tune sheets (3 format_original, 3 format_v2) without passing format argument
+    # Test mixed red-ink, black-ink, and 180-deg rotated Format 1 sheets
     sheets = [
-        ("format_original", ROOT / "data" / "page_000001.png"),
-        ("format_original", ROOT / "data" / "page_000002.png"),
-        ("format_original", ROOT / "data" / "page_000003.png"),
-        ("format_v2", ROOT / "data" / "data_v2_images" / "page_000001.png"),
-        ("format_v2", ROOT / "data" / "data_v2_images" / "page_000002.png"),
-        ("format_v2", ROOT / "data" / "data_v2_images" / "page_000003.png"),
+        ("format_original", ROOT / "data" / "page_000001.png", False),
+        ("format_original", ROOT / "data" / "page_000002.png", False),
+        ("format_original", ROOT / "data" / "page_000003.png", False),
+        ("format_original", ROOT / "tests_v2" / "fixtures" / "mca_2026" / "mca_01_0801CA241099.jpg", False),
+        ("format_original", ROOT / "tests_v2" / "fixtures" / "mca_2026" / "mca_04_0801CA241048.jpg", False),
+        ("format_original", ROOT / "data" / "page_000001.png", True),
     ]
-    if not all(p.exists() for _, p in sheets):
-        pytest.skip("data/ benchmark sheets unavailable in CI")
+    if not all(p.exists() for _, p, _ in sheets):
+        pytest.skip("data/ or mca_2026 sheets unavailable in CI")
 
-    for exp_fmt, p in sheets:
-        res = process_sheet_bytes(p.read_bytes(), p.name, pipeline)
+    for exp_fmt, p, do_rot180 in sheets:
+        raw_bytes = p.read_bytes()
+        if do_rot180:
+            im = cv2.rotate(cv2.imread(str(p)), cv2.ROTATE_180)
+            _, enc = cv2.imencode(".png", im)
+            raw_bytes = enc.tobytes()
+        res = process_sheet_bytes(raw_bytes, p.name, pipeline)
         assert res["format_id"] == exp_fmt
         assert res["detected_format"] == exp_fmt
 

@@ -69,7 +69,6 @@ class Settings:
     RETENTION_DAYS: int = int(os.getenv("RETENTION_DAYS", "7"))
 
     # Feature Toggles
-    ENABLE_LEGACY: bool = os.getenv("ENABLE_LEGACY", "false").lower() in {"1", "true", "yes"}
     ENABLE_UI: bool = os.getenv("ENABLE_UI", "false").lower() in {"1", "true", "yes"}
     ENABLE_PAGE_LOCALISER: bool = os.getenv("ENABLE_PAGE_LOCALISER", "false").lower() in {"1", "true", "yes"}
 

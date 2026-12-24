@@ -47,8 +47,8 @@ def test_predict_valid_jpeg(client, sample_jpeg_bytes):
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     data = resp.json()
 
-    # Schema checks
-    assert data["format_id"] in ("format_original", "format_v2")
+    # Schema checks (Format 1 only)
+    assert data["format_id"] == "format_original"
     assert "enrolment" in data
     assert "value" in data["enrolment"]
     assert "confidence" in data["enrolment"]
@@ -205,30 +205,15 @@ def test_predict_schema_semantics(client, sample_jpeg_bytes):
 
 
 def test_legacy_predict_unaffected(client, sample_jpeg_bytes):
-    """Ensures legacy /predict returns 410 unless ENABLE_LEGACY=true."""
+    """Ensures deprecated /predict always returns 410 Gone after legacy removal."""
     test_img_path = PROJECT_ROOT / "data" / "raw" / "images" / "page_000001.png"
-    if os.environ.get("ENABLE_LEGACY", "").lower() == "true":
-        if not test_img_path.exists():
-            pytest.skip(f"Sample image {test_img_path} not found")
-        with open(test_img_path, "rb") as f:
-            resp = client.post(
-                "/predict",
-                files={"file": (test_img_path.name, f, "image/png")},
-            )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["success"] is True
-        assert data["result"]["rollno"] == "0801CA251001"
-        assert data["result"]["subject_code"] == "CT10718"
-        assert data["result"]["total_marks_corrected"] == 54
-    else:
-        file_tuple = (
-            (test_img_path.name, test_img_path.read_bytes(), "image/png")
-            if test_img_path.exists()
-            else ("page_000001.jpg", sample_jpeg_bytes, "image/jpeg")
-        )
-        resp = client.post("/predict", files={"file": file_tuple})
-        assert resp.status_code == 410
+    file_tuple = (
+        (test_img_path.name, test_img_path.read_bytes(), "image/png")
+        if test_img_path.exists()
+        else ("page_000001.jpg", sample_jpeg_bytes, "image/jpeg")
+    )
+    resp = client.post("/predict", files={"file": file_tuple})
+    assert resp.status_code == 410
 
 
 def test_localiser_default_off(client, sample_jpeg_bytes):
@@ -310,7 +295,7 @@ def test_convert_pdf_staged_session_and_predict_staged(client, monkeypatch, tmp_
     )
     assert pred_resp.status_code == 200, pred_resp.text
     pred_data = pred_resp.json()
-    assert pred_data["format_id"] in ("format_original", "format_v2")
+    assert pred_data["format_id"] == "format_original"
     assert pred_data["total_marks"]["value"] == 12
 
 

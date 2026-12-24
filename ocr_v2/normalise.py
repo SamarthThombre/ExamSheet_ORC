@@ -99,39 +99,49 @@ class PageNormaliser:
     def _apply_exif_orientation_array(self, img: np.ndarray) -> np.ndarray:
         return img
 
-    def check_orientation_0_180(self, img: np.ndarray, is_format_b: bool = False) -> Tuple[np.ndarray, bool]:
+    def check_orientation_0_180(
+        self,
+        img: np.ndarray,
+        can_gray: Optional[np.ndarray] = None,
+    ) -> Tuple[np.ndarray, bool]:
         """
-        Detects if page is inverted (180 degrees) using enrolment comb verification.
+        Detects if page is inverted (180 degrees) using color-agnostic grayscale
+        template anchors and comb-grid geometry (with dark-ink density fallback
+        only for synthetic blank-background unit fixtures).
         Returns (corrected_image, was_flipped).
         """
+        from ocr_v2.formats import FormatDetector
+
         h, w = img.shape[:2]
+        if can_gray is None:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+            scale = self.target_width / float(w)
+            can_gray = cv2.resize(gray, (self.target_width, int(round(h * scale))), interpolation=cv2.INTER_AREA)
 
-        def _comb_score(sub_img: np.ndarray) -> float:
-            sub_h, sub_w = sub_img.shape[:2]
-            crop = sub_img[int(sub_h * 0.20):int(sub_h * 0.45), int(sub_w * 0.45):int(sub_w * 0.99)]
-            if crop.size == 0:
-                return 0.0
-            r = crop[:, :, 2].astype(float)
-            g = crop[:, :, 1].astype(float)
-            b = crop[:, :, 0].astype(float)
-            m_a = (r > 100) & (r > 1.15 * g) & (r > 1.15 * b)
-            m_b = (r > 110) & (g > 50) & (g < 200) & (b < 130) & ((r - b) > 30)
-            return float(np.sum(m_b if is_format_b else m_a))
+        det = getattr(self, "_orientation_detector", None)
+        if det is None:
+            det = FormatDetector()
+            self._orientation_detector = det
 
-        score_0 = _comb_score(img)
-        if score_0 > 1500:
+        ev0 = det._score_orientation(can_gray)
+        # Fast path: upright Format 1 anchors and comb clearly present
+        if ev0["comb_ok"] and ev0["v_bars"] >= 8 and ev0["s_gt"] >= 0.40:
             return img, False
 
-        # Check if comb is in the 180 rotated orientation
-        rot180 = cv2.rotate(img, cv2.ROTATE_180)
-        score_180 = _comb_score(rot180)
-        if score_180 > 1500 and score_180 > score_0 * 2.0:
-            return rot180, True
+        can_180 = cv2.rotate(can_gray, cv2.ROTATE_180)
+        ev180 = det._score_orientation(can_180)
 
-        # Fallback for synthetic/grayscale without colored comb lines
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
-        top_ink = np.sum(gray[: int(h * 0.20), :] < 140)
-        bot_ink = np.sum(gray[int(h * 0.80) :, :] < 140)
+        # Require clear printed-anchor signal (comb or high-conf anchor) before trusting template orientation flip
+        max_gt = max(ev0["s_gt"], ev180["s_gt"])
+        if ev0["comb_ok"] or ev180["comb_ok"] or max_gt >= 0.50:
+            if ev180["total_score"] > ev0["total_score"] + 0.12 and (ev180["comb_ok"] or ev180["s_gt"] >= 0.50):
+                return cv2.rotate(img, cv2.ROTATE_180), True
+            return img, False
+
+        # Fallback for synthetic grayscale fixtures with no printed templates
+        gray_raw = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
+        top_ink = np.sum(gray_raw[: int(h * 0.20), :] < 140)
+        bot_ink = np.sum(gray_raw[int(h * 0.80) :, :] < 140)
         if top_ink < (h * w * 0.005) and bot_ink > (h * w * 0.015):
             return cv2.rotate(img, cv2.ROTATE_180), True
 
@@ -148,43 +158,35 @@ class PageNormaliser:
     def detect_comb_box(
         self,
         img_can: np.ndarray,
-        is_format_b: bool = False,
     ) -> Tuple[Optional[Tuple[Tuple[float, float], Tuple[float, float], float]], float, str]:
         """
-        Detects the 12-cell enrolment comb box using color mask + minAreaRect.
+        Detects the 12-cell enrolment comb box using pure grayscale adaptive
+        morphology + internal vertical divider verification (zero color masks).
         Returns: (best_rect, quality_score, status_str)
         where best_rect is ((cx, cy), (bw, bh), angle) in canonical coordinates.
         """
         hc, wc = img_can.shape[:2]
-
-        if not is_format_b:
-            # Format A nominal search window
-            sy1, sy2 = int(hc * 0.220), int(hc * 0.380)
-            sx1, sx2 = int(wc * 0.480), int(wc * 0.995)
-        else:
-            # Format B nominal search window
-            sy1, sy2 = int(hc * 0.210), int(hc * 0.420)
-            sx1, sx2 = int(wc * 0.500), int(wc * 0.995)
+        sy1, sy2 = int(hc * 0.200), int(hc * 0.410)
+        sx1, sx2 = int(wc * 0.460), int(wc * 0.995)
 
         crop = img_can[sy1:sy2, sx1:sx2]
         if crop.size == 0:
             return None, 0.0, "CROP_EMPTY"
 
-        r = crop[:, :, 2].astype(float)
-        g = crop[:, :, 1].astype(float)
-        b = crop[:, :, 0].astype(float)
+        gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+        thresh = cv2.adaptiveThreshold(
+            gray_crop, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 21, 10
+        )
+        hk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(30, int(crop.shape[1] * 0.05)), 1))
+        vk = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 14))
+        h_map = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, hk)
+        v_map = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, vk)
+        grid = cv2.dilate(h_map | v_map, np.ones((3, 3), np.uint8))
 
-        if is_format_b:
-            # Orange / brown comb mask
-            mask = (r > 110) & (g > 50) & (g < 200) & (b < 130) & ((r - b) > 30)
-        else:
-            # Red comb mask
-            mask = (r > 100) & (r > 1.15 * g) & (r > 1.15 * b)
-
-        mask_uint8 = mask.astype(np.uint8) * 255
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5))
-        closed = cv2.morphologyEx(mask_uint8, cv2.MORPH_CLOSE, kernel)
-        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        contours, _ = cv2.findContours(grid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        # Also include raw closed thresh contours in case a box is skewed (> 4 deg) without internal dividers
+        thresh_closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        raw_cnts, _ = cv2.findContours(thresh_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
         best_rect = None
         best_score = -1.0
@@ -192,9 +194,8 @@ class PageNormaliser:
         best_area = 0.0
         best_touches = False
         best_bw = 0.0
-        best_bh = 0.0
 
-        for cnt in contours:
+        for cnt in list(contours) + list(raw_cnts):
             bx, by, bw_b, bh_b = cv2.boundingRect(cnt)
             touches_top_bot = (by <= 2) or (by + bh_b >= crop.shape[0] - 2)
             rect = cv2.minAreaRect(cnt)
@@ -202,20 +203,28 @@ class PageNormaliser:
             if bw < bh:
                 bw, bh = bh, bw
                 angle += 90
-            aspect = bw / float(bh) if bh > 0 else 0
+            aspect = bw / float(bh) if bh > 0 else 0.0
             area = bw * bh
-            if bw > 0.30 * crop.shape[1] and 4.5 <= aspect <= 16.0:
+            if bw > 0.30 * crop.shape[1] and 4.2 <= aspect <= 16.0 and 26 <= bh <= 115:
+                sub_th = thresh[by:by + bh_b, bx:bx + bw_b]
+                ink_fill = float(np.mean(sub_th > 0)) if sub_th.size else 1.0
+                if ink_fill > 0.45:
+                    continue
+                sub_v = v_map[by:by + bh_b, bx:bx + bw_b]
+                vcnts, _ = cv2.findContours(sub_v, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                v_bars = sum(1 for vc in vcnts if cv2.boundingRect(vc)[3] >= 0.35 * max(1, bh_b))
                 asp_score = max(0.0, 1.0 - abs(aspect - 8.5) / 4.0)
-                h_score = 1.0 if 50 <= bh <= 95 else 0.5
+                h_score = 1.0 if 48 <= bh <= 98 else 0.6
+                # Strongly prefer multi-cell comb grids over empty outer rectangles
+                v_score = (2.0 + min(1.5, v_bars / 11.0)) if v_bars >= 5 else 0.35
                 touch_penalty = 0.05 if touches_top_bot else 1.0
-                score = area * asp_score * h_score * touch_penalty
+                score = area * asp_score * h_score * v_score * touch_penalty
                 if score > best_score:
                     best_score = score
                     best_aspect = aspect
                     best_area = area
                     best_touches = touches_top_bot
                     best_bw = bw
-                    best_bh = bh
                     best_rect = ((cx + sx1, cy + sy1), (bw, bh), angle)
 
         if best_rect is None:
@@ -225,7 +234,6 @@ class PageNormaliser:
         if best_aspect < 6.5 or best_bw < 420.0 or best_touches or best_score < 5000:
             status = "COMB_NOT_FULLY_DETECTED"
 
-        # Quality scoring based on aspect ratio match to nominal (~8-10) and comb area
         aspect_score = max(0.0, 1.0 - abs(best_aspect - 8.8) / 5.0)
         area_ratio = best_area / (crop.shape[0] * crop.shape[1])
         area_score = min(1.0, area_ratio / 0.12)
@@ -238,36 +246,38 @@ class PageNormaliser:
     def align_page(
         self,
         img: np.ndarray,
-        format_id: str,
+        format_id: str = "format_original",
         format_config: Optional[Dict[str, Any]] = None,
         align_mode: str = "comb_center",
+        pre_can: Optional[np.ndarray] = None,
+        pre_can_gray: Optional[np.ndarray] = None,
     ) -> AlignmentResult:
         """
-        Normalises and aligns page to canonical template coordinates.
-        align_mode:
-          - "comb_center": Rotates around detected comb center (M2b method)
-          - "image_center": Rotates around image center (M2 method)
+        Normalises and aligns Format 1 page to canonical template coordinates.
+        Stores `oriented_canonical` on the result so downstream template crops near
+        page edges (e.g. Grand Total) are never clipped by horizontal comb translation.
         """
         reasons = []
 
-        is_b = (format_id == "format_v2")
-
         # 1. 0/180 check
-        oriented_img, was_flipped = self.check_orientation_0_180(img, is_format_b=is_b)
+        oriented_img, was_flipped = self.check_orientation_0_180(img, can_gray=pre_can_gray)
         if was_flipped:
             reasons.append("PAGE_ROTATED_180_CORRECTED")
+            img_can, scale = self.resize_to_canonical_width(oriented_img)
+        elif pre_can is not None:
+            img_can = pre_can
+        else:
+            img_can, scale = self.resize_to_canonical_width(oriented_img)
 
-        # 2. Resize to canonical width
-        img_can, scale = self.resize_to_canonical_width(oriented_img)
         hc, wc = img_can.shape[:2]
 
-        # 3. Detect comb box
-        rect, quality, status = self.detect_comb_box(img_can, is_format_b=is_b)
+        # 2. Detect comb box (pure grayscale structural grid)
+        rect, quality, status = self.detect_comb_box(img_can)
 
         if rect is None:
             reasons.append("RESCAN_RECOMMENDED: COMB_DETECTION_FAILED")
             reasons.append(f"COMB_DETECTION_FAILED_{status}")
-            return AlignmentResult(
+            res = AlignmentResult(
                 image=img_can,
                 transform=TransformMatrix(rot_deg=0.0),
                 quality_score=0.0,
@@ -275,6 +285,8 @@ class PageNormaliser:
                 review_reasons=reasons,
                 comb_box=None,
             )
+            res.oriented_canonical = img_can
+            return res
 
         (cx, cy), (bw, bh), angle = rect
 
@@ -317,8 +329,8 @@ class PageNormaliser:
             cx_nom = (e_roi[0] + e_roi[2]) / 2.0 * wc
             cy_nom = (e_roi[1] + e_roi[3]) / 2.0 * hc
         else:
-            cx_nom = 0.7525 * wc if not is_b else 0.770 * wc
-            cy_nom = 0.3100 * hc if not is_b else 0.330 * hc
+            cx_nom = 0.7525 * wc
+            cy_nom = 0.3100 * hc
 
         dx = cx_nom - cx
         dy = cy_nom - cy
@@ -352,7 +364,7 @@ class PageNormaliser:
 
         aligned_comb_box = ((cx_nom, cy_nom), (bw, bh), 0.0)
 
-        return AlignmentResult(
+        res = AlignmentResult(
             image=aligned_img,
             transform=TransformMatrix(dx=dx, dy=dy, rot_deg=rot_angle, matrix=M_rot),
             quality_score=float(quality),
@@ -360,3 +372,5 @@ class PageNormaliser:
             review_reasons=reasons,
             comb_box=aligned_comb_box,
         )
+        res.oriented_canonical = img_can
+        return res

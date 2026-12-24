@@ -1,6 +1,6 @@
 format_id: "format_original"
-display_name: "Original Cover Sheet Format (Format A)"
-version: "2.0"
+display_name: "Original Cover Sheet Format (Format 1)"
+version: "3.0"
 m7_rules_enabled: true
 
 layout:
@@ -10,38 +10,38 @@ layout:
 
 anchors:
   header_logo:
-    roi: [0.050, 0.050, 0.450, 0.180]
+    roi: [0.020, 0.020, 0.700, 0.250]
     expected_type: "crest_logo"
 
 fields:
   enrollment_no:
     type: "comb_cells"
-    comb_type: "red_lines"
+    comb_type: "grayscale_grid"
     cell_count: 12
     roi: [0.520, 0.260, 0.985, 0.360]
-    expected_prefix: "0801CA25"
-    pattern: "^0801CA25\\d{4}$"
-    roll_range: [1000, 1157]
+    expected_prefix: "0801CA"
+    pattern: "^0801[A-Z]{2}\\d{6}$"
+    roll_range: [1000, 1999]
     reader: "ppocrv6_onnx_strip"
 
   subject_code:
     type: "handwritten_code"
     single_line: true
     roi: [0.040, 0.280, 0.460, 0.355]
-    known_codes: ["CT10718", "CT10715"]
-    expected_code: "CT10718"
+    known_codes: []
+    expected_code: ""
     pattern: "^[A-Z]{2}\\d{5}$"
     reader: "ppocrv6_onnx_rec"
     anchored_to: "enrollment_no"
     m7_single_line_crop:
       template: "ocr_v2/templates/tmpl_subj_a.png"
-      search_window: [0.18, 0.44, 0.02, 0.28]
-      min_match_score: 0.35
+      search_window: [0.18, 0.44, 0.02, 0.32]
+      min_match_score: 0.25
       x1_offset_px: 4
-      x2_offset_px: 315
+      x2_offset_px: 355
       y1_offset_px: -22
-      y2_offset_px: 10
-      shape_pattern: "[CGO0][TI1L7]([A-Z0-9]{5})"
+      y2_offset_px: 14
+      shape_pattern: "([A-Z0-9]{2})([A-Z0-9]{5})"
       shape_grammar_prefix: "CT"
       shape_grammar_digits: 5
       disagree_min_conf: 0.96
@@ -54,7 +54,7 @@ fields:
     max_marks: 70
     status: "active"
     m7_rules:
-      search_window: [0.70, 0.83, 0.35, 0.85]
+      search_window: [0.64, 0.88, 0.35, 0.85]
       min_match_score: 0.30
       x1_offset_px: 2
       fallback_subcrop_x_offset_px: 82
@@ -76,8 +76,8 @@ fields:
       header: "ocr_v2/assets/tmpl_total_hdr_a.png"
       grand_total: "ocr_v2/assets/tmpl_gt_a.png"
     search_windows:
-      header: [0.48, 0.67, 0.70, 0.99]
-      grand_total: [0.65, 0.83, 0.35, 0.85]
+      header: [0.46, 0.67, 0.70, 0.99]
+      grand_total: [0.63, 0.88, 0.35, 0.85]
     thresholds:
       header_min_val: 0.40
       gt_min_val: 0.35

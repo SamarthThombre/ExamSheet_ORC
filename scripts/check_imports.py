@@ -46,9 +46,20 @@ def check_file(filepath: Path) -> list[str]:
         stripped = line.strip()
         if stripped.startswith("#"):
             continue
-        for forbidden in ["experiments/", "experiments\\\\", "tests/", "tests\\\\", "tests_v2/"]:
-            if f'"{forbidden}' in line or f"'{forbidden}'" in line:
-                violations.append(f"Line {idx}: reference to forbidden path string '{forbidden}'")
+        for forbidden in [
+            "experiments/", "experiments\\",
+            "tests/", "tests\\",
+            "tests_v2/",
+            "format_v2",
+            "ENABLE_LEGACY",
+            "ocr_service",
+            "tmpl_gt_b",
+            "tmpl_hdr_b",
+            "tmpl_title_b",
+            "tmpl_subj_b_",
+        ]:
+            if forbidden in line:
+                violations.append(f"Line {idx}: reference to forbidden string '{forbidden}'")
 
     return violations
 

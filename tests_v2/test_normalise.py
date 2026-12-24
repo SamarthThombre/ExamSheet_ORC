@@ -54,7 +54,7 @@ def test_normaliser_comb_box_detection_synthetic():
         lx = int(x1 + i * cell_w)
         cv2.line(img, (lx, y1), (lx, y2), (20, 20, 220), 2)
 
-    rect, quality, status = normaliser.detect_comb_box(img, is_format_b=False)
+    rect, quality, status = normaliser.detect_comb_box(img)
     assert rect is not None
     assert status == "OK"
     assert quality > 0.50

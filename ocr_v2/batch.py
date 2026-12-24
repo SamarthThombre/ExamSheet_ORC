@@ -8,6 +8,9 @@ Enforces minimum-evidence rules (at least 5 readable readings and >= 70% agreeme
 from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional
 from collections import Counter
+import re
+
+_GENERAL_SUBJ_RE = re.compile(r"^[A-Z]{2}\d{5}$")
 
 
 @dataclass
@@ -60,7 +63,7 @@ class BatchSubjectCodeConsensus:
                 evidence={"status": "EMPTY_BATCH", "readable_readings": 0},
             )
 
-        known = set(known_codes) if known_codes else {"CT10718", "CT10715"}
+        known = set(known_codes) if known_codes else None
         votes: List[str] = []
         sheet_votes: Dict[str, Optional[str]] = {}
         unreadable: List[str] = []
@@ -84,7 +87,8 @@ class BatchSubjectCodeConsensus:
                 code_val = rec["subject_code"]
 
             sheet_votes[s_name] = code_val
-            if code_val and code_val in known:
+            is_valid_vote = (code_val in known) if known is not None else bool(code_val and _GENERAL_SUBJ_RE.match(str(code_val)))
+            if is_valid_vote:
                 votes.append(code_val)
             else:
                 unreadable.append(s_name)
@@ -141,7 +145,7 @@ class BatchSubjectCodeConsensus:
         disagreements = [
             s_name
             for s_name, voted in sheet_votes.items()
-            if voted is not None and voted in known and voted != target_code
+            if voted is not None and ((voted in known) if known is not None else bool(_GENERAL_SUBJ_RE.match(str(voted)))) and voted != target_code
         ]
 
         evidence = {

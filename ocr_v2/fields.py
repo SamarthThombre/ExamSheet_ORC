@@ -28,65 +28,49 @@ def extract_total_crop_tmpl(
     aligned_img: np.ndarray,
     format_id: str,
     tmpl_a: Optional[np.ndarray] = None,
-    tmpl_b: Optional[np.ndarray] = None,
+    tmpl_b: Optional[np.ndarray] = None,  # Deprecated unused arg retained for signature compatibility
 ) -> Tuple[np.ndarray, float, Tuple[int, int, int, int]]:
     """
-    Extracts handwritten total marks digit crop using template matching.
+    Extracts handwritten total marks digit crop using grayscale template matching (Format 1).
     Returns: (crop, match_score, (x1, y1, x2, y2))
     """
+    if format_id != "format_original":
+        return np.empty((0, 0, 3), dtype=np.uint8), 0.0, (0, 0, 0, 0)
+
     h, w = aligned_img.shape[:2]
-    if format_id == "format_original":
-        if tmpl_a is None:
-            tmpl_path = TEMPLATE_DIR / "tmpl_gt_a.png"
-            tmpl_a = cv2.imread(str(tmpl_path)) if tmpl_path.exists() else None
-        if tmpl_a is None:
-            c = aligned_img[int(0.735 * h):int(0.800 * h), int(0.650 * w):min(w, int(0.995 * w))]
-            return c, 0.0, (int(0.650 * w), int(0.735 * h), min(w, int(0.995 * w)), int(0.800 * h))
-        search_y1, search_y2 = int(0.70 * h), int(0.90 * h)
-        search_x1, search_x2 = int(0.35 * w), int(0.85 * w)
-        search = aligned_img[search_y1:search_y2, search_x1:search_x2]
-        res = cv2.matchTemplate(search, tmpl_a, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        tx, ty = max_loc
-        th, tw = tmpl_a.shape[:2]
-        abs_x = search_x1 + tx
-        abs_y = search_y1 + ty
-        cy1, cy2 = max(0, abs_y - 6), min(h, abs_y + th + 12)
-        cx1, cx2 = abs_x + tw + 2, min(w, int(0.995 * w))
-        crop = aligned_img[cy1:cy2, cx1:cx2]
-        return crop, float(max_val), (cx1, cy1, cx2, cy2)
-    else:
-        if tmpl_b is None:
-            tmpl_path = TEMPLATE_DIR / "tmpl_gt_b.png"
-            tmpl_b = cv2.imread(str(tmpl_path)) if tmpl_path.exists() else None
-        if tmpl_b is None:
-            c = aligned_img[int(0.680 * h):int(0.780 * h), int(0.380 * w):int(0.580 * w)]
-            return c, 0.0, (int(0.380 * w), int(0.680 * h), int(0.580 * w), int(0.780 * h))
-        search_y1, search_y2 = int(0.68 * h), int(0.80 * h)
-        search_x1, search_x2 = int(0.18 * w), int(0.50 * w)
-        search = aligned_img[search_y1:search_y2, search_x1:search_x2]
-        res = cv2.matchTemplate(search, tmpl_b, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        tx, ty = max_loc
-        th, tw = tmpl_b.shape[:2]
-        abs_x = search_x1 + tx
-        abs_y = search_y1 + ty
-        cy1, cy2 = max(0, abs_y - 6), min(h, abs_y + th + 12)
-        cx1, cx2 = abs_x + tw + 2, min(w, abs_x + tw + 250)
-        crop = aligned_img[cy1:cy2, cx1:cx2]
-        return crop, float(max_val), (cx1, cy1, cx2, cy2)
+    gray = cv2.cvtColor(aligned_img, cv2.COLOR_BGR2GRAY) if aligned_img.ndim == 3 else aligned_img
+    if tmpl_a is None:
+        tmpl_path = TEMPLATE_DIR / "tmpl_gt_a.png"
+        tmpl_a = cv2.imread(str(tmpl_path), cv2.IMREAD_GRAYSCALE) if tmpl_path.exists() else None
+    elif tmpl_a.ndim == 3:
+        tmpl_a = cv2.cvtColor(tmpl_a, cv2.COLOR_BGR2GRAY)
+
+    if tmpl_a is None:
+        c = aligned_img[int(0.735 * h):int(0.800 * h), int(0.650 * w):min(w, int(0.995 * w))]
+        return c, 0.0, (int(0.650 * w), int(0.735 * h), min(w, int(0.995 * w)), int(0.800 * h))
+    search_y1, search_y2 = int(0.70 * h), int(0.90 * h)
+    search_x1, search_x2 = int(0.35 * w), int(0.85 * w)
+    search = gray[search_y1:search_y2, search_x1:search_x2]
+    res = cv2.matchTemplate(search, tmpl_a, cv2.TM_CCOEFF_NORMED)
+    _, max_val, _, max_loc = cv2.minMaxLoc(res)
+    tx, ty = max_loc
+    th, tw = tmpl_a.shape[:2]
+    abs_x = search_x1 + tx
+    abs_y = search_y1 + ty
+    cy1, cy2 = max(0, abs_y - 6), min(h, abs_y + th + 12)
+    cx1, cx2 = abs_x + tw + 2, min(w, int(0.995 * w))
+    crop = aligned_img[cy1:cy2, cx1:cx2]
+    return crop, float(max_val), (cx1, cy1, cx2, cy2)
 
 
 class FieldCropper:
-    """Extracts field crops from aligned canonical cover sheets."""
+    """Extracts field crops from aligned canonical Format 1 cover sheets."""
 
     def __init__(self, moderate_margin_h: float = 0.040):
         # Moderate margin around subject code line (~180-220 px height at 1600 canonical width)
         self.moderate_margin_h = moderate_margin_h
         tmpl_a_path = TEMPLATE_DIR / "tmpl_gt_a.png"
-        tmpl_b_path = TEMPLATE_DIR / "tmpl_gt_b.png"
-        self.tmpl_a = cv2.imread(str(tmpl_a_path)) if tmpl_a_path.exists() else None
-        self.tmpl_b = cv2.imread(str(tmpl_b_path)) if tmpl_b_path.exists() else None
+        self.tmpl_a = cv2.imread(str(tmpl_a_path), cv2.IMREAD_GRAYSCALE) if tmpl_a_path.exists() else None
 
     def crop_fields(
         self,
@@ -104,14 +88,12 @@ class FieldCropper:
         fields_config = (format_config or {}).get("fields", {})
         results: Dict[str, FieldCropResult] = {}
 
-        is_b = (format_id == "format_v2")
-
         # ---------------------------------------------------------------------
         # 1. ENROLMENT NO CROP
         # ---------------------------------------------------------------------
         if "enrollment_no" in fields_config:
             e_cfg = fields_config["enrollment_no"]
-            roi_frac = e_cfg.get("roi", [0.520, 0.260, 0.985, 0.360] if not is_b else [0.550, 0.250, 0.990, 0.410])
+            roi_frac = e_cfg.get("roi", [0.520, 0.260, 0.985, 0.360])
 
             if comb_box is not None and alignment_score >= 0.30:
                 comb_cx, comb_cy = comb_box[0]
@@ -182,13 +164,12 @@ class FieldCropper:
         # ---------------------------------------------------------------------
         if "subject_code" in fields_config:
             s_cfg = fields_config["subject_code"]
-            base_roi = s_cfg.get("roi", [0.040, 0.280, 0.460, 0.355] if not is_b else [0.040, 0.255, 0.490, 0.330])
+            base_roi = s_cfg.get("roi", [0.040, 0.280, 0.460, 0.355])
 
             # Determine vertical center:
             if comb_box is not None and alignment_score >= 0.30:
                 comb_cy = comb_box[0][1]
-                v_offset = 0.0 if not is_b else (-0.031 * h)
-                subj_cy = comb_cy + v_offset
+                subj_cy = comb_cy
                 status_s = "OK"
             else:
                 subj_cy = (base_roi[1] + base_roi[3]) / 2.0 * h
@@ -232,7 +213,6 @@ class FieldCropper:
                     aligned_img,
                     format_id,
                     tmpl_a=self.tmpl_a,
-                    tmpl_b=self.tmpl_b,
                 )
                 status_gt = "OK" if tmpl_score >= 0.30 else "LOW_TEMPLATE_SCORE"
                 results["grand_total"] = FieldCropResult(
@@ -278,13 +258,12 @@ def extract_total_crop_m7(
     c_can: np.ndarray,
     format_id: str,
     tmpl_a: Optional[np.ndarray] = None,
-    tmpl_b: Optional[np.ndarray] = None,
+    tmpl_b: Optional[np.ndarray] = None,  # Deprecated unused arg retained for signature compatibility
     cfg: Optional[Dict[str, Any]] = None,
-) -> Tuple[np.ndarray, float, Tuple[int, int, int, int]]:
+) -> Tuple[Optional[np.ndarray], float, Tuple[int, int, int, int]]:
     """
-    M7 enhanced Grand Total cropper (config-driven):
-    - Format A: matches tmpl_a in [0.70*h..0.90*h, 0.35*w..0.85*w], takes right cell up to page edge.
-    - Format B: matches tmpl_b in [0.55*h..0.85*h, 0.15*w..0.65*w], takes [ax + tw + 14 : ax + tw + 360].
+    M7 enhanced Grand Total cropper (config-driven, Format 1 only):
+    Matches tmpl_a in [0.70*h..0.90*h, 0.35*w..0.85*w], takes right cell up to page edge.
     """
     h, w = c_can.shape[:2]
     gray = cv2.cvtColor(c_can, cv2.COLOR_BGR2GRAY) if c_can.ndim == 3 else c_can
@@ -293,7 +272,7 @@ def extract_total_crop_m7(
     if format_id == "format_original":
         if tmpl_a is None:
             tp = TEMPLATE_DIR / "tmpl_gt_a.png"
-            tmpl_a = cv2.imread(str(tp)) if tp.exists() else None
+            tmpl_a = cv2.imread(str(tp), cv2.IMREAD_GRAYSCALE) if tp.exists() else None
         if tmpl_a is not None:
             t_a = cv2.cvtColor(tmpl_a, cv2.COLOR_BGR2GRAY) if tmpl_a.ndim == 3 else tmpl_a
             sw = m7_cfg.get("search_window", [0.70, 0.90, 0.35, 0.85])
@@ -325,49 +304,6 @@ def extract_total_crop_m7(
                     cx2 = min(w, int(0.995 * w))
                     cy1 = max(0, ay + int(m7_cfg.get("y1_offset_px", -6)))
                     cy2 = min(h, ay + th + int(m7_cfg.get("y2_offset_px", 12)))
-                    crop = c_can[cy1:cy2, cx1:cx2].copy()
-                    if abs(best_rot) > 0.5 and crop.size > 0:
-                        ch, cw = crop.shape[:2]
-                        Mc = cv2.getRotationMatrix2D((cw / 2.0, ch / 2.0), -best_rot, 1.0)
-                        crop = cv2.warpAffine(crop, Mc, (cw, ch), borderMode=cv2.BORDER_REPLICATE)
-                    return crop, float(best_val), (cx1, cy1, cx2, cy2)
-                return None, float(best_val), (0, 0, 0, 0)
-
-    elif format_id == "format_v2":
-        if tmpl_b is None:
-            tp = TEMPLATE_DIR / "tmpl_gt_b.png"
-            tmpl_b = cv2.imread(str(tp)) if tp.exists() else None
-        if tmpl_b is not None:
-            t_b = cv2.cvtColor(tmpl_b, cv2.COLOR_BGR2GRAY) if tmpl_b.ndim == 3 else tmpl_b
-            sw = m7_cfg.get("search_window", [0.55, 0.85, 0.15, 0.65])
-            sy1, sy2 = int(h * sw[0]), int(h * sw[1])
-            sx1, sx2 = int(w * sw[2]), int(w * sw[3])
-            roi = gray[sy1:sy2, sx1:sx2]
-            th, tw = t_b.shape[:2]
-            if roi.shape[0] >= th and roi.shape[1] >= tw:
-                best_val = -1.0
-                best_loc = (0, 0)
-                best_rot = 0.0
-                for rot_t in [-3.5, -2.0, 0.0, 2.0, 3.5]:
-                    if rot_t == 0.0:
-                        rtmpl = t_b
-                    else:
-                        Mt = cv2.getRotationMatrix2D((tw / 2.0, th / 2.0), rot_t, 1.0)
-                        rtmpl = cv2.warpAffine(t_b, Mt, (tw, th), borderMode=cv2.BORDER_REPLICATE)
-                    res = cv2.matchTemplate(roi, rtmpl, cv2.TM_CCOEFF_NORMED)
-                    _, mv, _, ml = cv2.minMaxLoc(res)
-                    if mv > best_val:
-                        best_val = mv
-                        best_loc = ml
-                        best_rot = rot_t
-
-                if best_val > float(m7_cfg.get("min_match_score", 0.35)):
-                    ax = sx1 + best_loc[0]
-                    ay = sy1 + best_loc[1]
-                    cx1 = ax + tw + int(m7_cfg.get("x1_offset_px", 14))
-                    cx2 = min(w, ax + tw + int(m7_cfg.get("x2_offset_px", 360)))
-                    cy1 = max(0, ay + int(m7_cfg.get("y1_offset_px", -24)))
-                    cy2 = min(h, ay + th + int(m7_cfg.get("y2_offset_px", 24)))
                     crop = c_can[cy1:cy2, cx1:cx2].copy()
                     if abs(best_rot) > 0.5 and crop.size > 0:
                         ch, cw = crop.shape[:2]
@@ -430,70 +366,39 @@ def crop_subject_code_single_line(
     Returns (left_crop, left_bbox, right_crop, right_bbox).
     """
     from ocr_v2.cell_reader import apply_crop_remedy
+    if format_id != "format_original":
+        return None, None, None, None
     h, w = c_can.shape[:2]
     gray = cv2.cvtColor(c_can, cv2.COLOR_BGR2GRAY) if c_can.ndim == 3 else c_can
-    is_b = (format_id == "format_v2")
 
-    if not is_b:
-        tmpl_a = _get_subj_template("tmpl_subj_a")
-        sx1, sy1, sx2, sy2 = int(0.175 * w), int(0.285 * h), int(0.455 * w), int(0.325 * h)
-        if tmpl_a is not None:
-            ry1, ry2 = int(0.18 * h), int(0.44 * h)
-            rx1, rx2 = int(0.02 * w), int(0.28 * w)
-            roi = gray[ry1:ry2, rx1:rx2]
-            th, tw = tmpl_a.shape[:2]
-            if roi.shape[0] >= th and roi.shape[1] >= tw:
-                res = cv2.matchTemplate(roi, tmpl_a, cv2.TM_CCOEFF_NORMED)
+    tmpl_a = _get_subj_template("tmpl_subj_a")
+    sx1, sy1, sx2, sy2 = int(0.165 * w), int(0.280 * h), int(0.495 * w), int(0.330 * h)
+    if tmpl_a is not None:
+        ry1, ry2 = int(0.18 * h), int(0.44 * h)
+        rx1, rx2 = int(0.02 * w), int(0.28 * w)
+        roi = gray[ry1:ry2, rx1:rx2]
+        th, tw = tmpl_a.shape[:2]
+        if roi.shape[0] >= th and roi.shape[1] >= tw:
+            best_mv = -1.0
+            best_ml = (0, 0)
+            for rot_t in (0.0, -4.0, 4.0):
+                if rot_t == 0.0:
+                    rtmpl = tmpl_a
+                else:
+                    Mt = cv2.getRotationMatrix2D((tw / 2.0, th / 2.0), rot_t, 1.0)
+                    rtmpl = cv2.warpAffine(tmpl_a, Mt, (tw, th), borderMode=cv2.BORDER_REPLICATE)
+                res = cv2.matchTemplate(roi, rtmpl, cv2.TM_CCOEFF_NORMED)
                 _, mv, _, ml = cv2.minMaxLoc(res)
-                if mv > 0.35:
-                    ax, ay = rx1 + ml[0], ry1 + ml[1]
-                    sx1 = ax + tw + 4
-                    sx2 = min(w, ax + tw + 315)
-                    sy1 = max(0, ay - 22)
-                    sy2 = min(h, ay + th + 10)
-        crop_a = c_can[sy1:sy2, sx1:sx2].copy()
-        crop_a = apply_crop_remedy(crop_a, pad_pct=0.0, remove_border=True)
-        return crop_a, (sx1, sy1, sx2, sy2), None, None
-
-    else:
-        tmpl_bl = _get_subj_template("tmpl_subj_b_left")
-        tmpl_br = _get_subj_template("tmpl_subj_b_right")
-
-        sx1, sy1, sx2, sy2 = int(0.180 * w), int(0.265 * h), int(0.475 * w), int(0.305 * h)
-        if tmpl_bl is not None:
-            ry1, ry2 = int(0.18 * h), int(0.42 * h)
-            rx1, rx2 = int(0.01 * w), int(0.25 * w)
-            roi = gray[ry1:ry2, rx1:rx2]
-            th, tw = tmpl_bl.shape[:2]
-            if roi.shape[0] >= th and roi.shape[1] >= tw:
-                res = cv2.matchTemplate(roi, tmpl_bl, cv2.TM_CCOEFF_NORMED)
-                _, mv, _, ml = cv2.minMaxLoc(res)
-                if mv > 0.35:
-                    ax, ay = rx1 + ml[0], ry1 + ml[1]
-                    sx1 = max(0, ax + tw - 8)
-                    sx2 = min(w, ax + tw + 310)
-                    sy1 = max(0, ay - 20)
-                    sy2 = min(h, ay + th + 4)
-        crop_left = c_can[sy1:sy2, sx1:sx2].copy()
-        crop_left = apply_crop_remedy(crop_left, pad_pct=0.0, remove_border=True)
-
-        rx1_b, ry1_b, rx2_b, ry2_b = int(0.695 * w), int(0.345 * h), int(0.965 * w), int(0.385 * h)
-        if tmpl_br is not None:
-            sry1, sry2 = int(0.22 * h), int(0.48 * h)
-            srx1, srx2 = int(0.45 * w), int(0.76 * w)
-            roi_r = gray[sry1:sry2, srx1:srx2]
-            th_r, tw_r = tmpl_br.shape[:2]
-            if roi_r.shape[0] >= th_r and roi_r.shape[1] >= tw_r:
-                res_r = cv2.matchTemplate(roi_r, tmpl_br, cv2.TM_CCOEFF_NORMED)
-                _, mv_r, _, ml_r = cv2.minMaxLoc(res_r)
-                if mv_r > 0.35:
-                    ax_r, ay_r = srx1 + ml_r[0], sry1 + ml_r[1]
-                    rx1_b = ax_r + tw_r + 2
-                    rx2_b = min(w - 15, ax_r + tw_r + 295)
-                    ry1_b = max(0, ay_r - 24)
-                    ry2_b = min(h, ay_r + th_r + 10)
-        crop_right = c_can[ry1_b:ry2_b, rx1_b:rx2_b].copy()
-        crop_right = apply_crop_remedy(crop_right, pad_pct=0.0, remove_border=True)
-
-        return crop_left, (sx1, sy1, sx2, sy2), crop_right, (rx1_b, ry1_b, rx2_b, ry2_b)
+                if mv > best_mv:
+                    best_mv = mv
+                    best_ml = ml
+            if best_mv > 0.31:
+                ax, ay = rx1 + best_ml[0], ry1 + best_ml[1]
+                sx1 = max(0, ax + tw - 4)
+                sx2 = min(int(0.54 * w), ax + tw + 450)
+                sy1 = max(0, ay - 22)
+                sy2 = min(h, ay + th + 14)
+    crop_a = c_can[sy1:sy2, sx1:sx2].copy()
+    crop_a = apply_crop_remedy(crop_a, pad_pct=0.04, remove_border=True)
+    return crop_a, (sx1, sy1, sx2, sy2), None, None
 

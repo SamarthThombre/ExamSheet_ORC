@@ -115,37 +115,31 @@ def test_format_a_total_marks_extraction():
 
 
 # -----------------------------------------------------------------------------
-# 3. FORMAT B EXTRACTION ON 3 SAMPLE TUNE SHEETS
+# 3. FORMAT 1 BLACK-INK (M.C.A. 2026) TOTAL MARKS EXTRACTION
 # -----------------------------------------------------------------------------
-def test_format_b_total_marks_extraction():
-    splits_path = PROJECT_ROOT / "data" / "splits" / "benchmark_b_splits.json"
-    if not splits_path.exists():
-        pytest.skip("data/ benchmark splits unavailable in CI")
-    with open(splits_path) as f:
-        tune_b = json.load(f)["tune_images"][:3]
-    if not all((PROJECT_ROOT / "data" / "data_v2_images" / fn).exists() for fn in tune_b):
-        pytest.skip("data/data_v2_images benchmark sheets unavailable in CI")
+def test_format1_mca2026_total_marks_extraction():
+    mca_dir = PROJECT_ROOT / "tests_v2" / "fixtures" / "mca_2026"
+    samples = [
+        ("mca_01_0801CA241099.jpg", None),
+        ("mca_02_0801CA241075.jpg", 29),
+        ("mca_04_0801CA241048.jpg", 45),
+    ]
+    if not all((mca_dir / fn).exists() for fn, _ in samples):
+        pytest.skip("mca_2026 fixtures unavailable")
 
     pipeline = get_pipeline()
+    cfg = pipeline.configs["format_original"]
 
-    for fn in tune_b:
-        img_p = PROJECT_ROOT / "data" / "data_v2_images" / fn
-        img = cv2.imread(str(img_p))
+    for fn, expected in samples:
+        img = cv2.imread(str(mca_dir / fn))
         assert img is not None
-
-        cfg = pipeline.configs["format_v2"]
-        align_res = pipeline.normaliser.align_page(img, "format_v2", cfg)
-        crops = pipeline.cropper.crop_fields(align_res.image, "format_v2", cfg, align_res.comb_box, align_res.quality_score)
-        assert "grand_total" in crops
-        gt_crop = crops["grand_total"].crop
-        assert gt_crop.size > 0
-        assert crops["grand_total"].status == "OK"
-
-        res = pipeline.reader.read_total_marks(gt_crop)
-        assert "value" in res
-        assert "raw_text" in res
-        assert "confidence" in res
-        assert "flags" in res
+        align_res = pipeline.normaliser.align_page(img, "format_original", cfg)
+        from ocr_v2.fields import extract_total_crop_m7
+        gt_crop, score, _ = extract_total_crop_m7(align_res.oriented_canonical, "format_original", tmpl_a=pipeline.cropper.tmpl_a, cfg=cfg)
+        assert gt_crop is not None and gt_crop.size > 0
+        assert score >= 0.40
+        res = pipeline.reader.read_total_marks_m7(gt_crop, cfg=cfg)
+        assert res["value"] == expected
 
 
 # -----------------------------------------------------------------------------

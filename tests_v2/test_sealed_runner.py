@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_sealed_single_run_and_scoring_on_mock_tune():
+    if not (ROOT / "run_sealed_once.py").exists():
+        pytest.skip("Sealed runner scripts not bundled in streamlined Format 1 repository")
     sheets_a = ["page_000009.png", "page_000013.png", "page_000014.png"]
     sheets_b = ["page_000001.png", "page_000017.png"]
     for fn in sheets_a:
