@@ -44,8 +44,41 @@ def collect_production_files(root: Path = ROOT) -> list[Path]:
     return sorted(set(candidates), key=lambda x: x.relative_to(root).as_posix())
 
 
+def update_models_manifest(root: Path = ROOT) -> None:
+    ver = (root / "VERSION").read_text(encoding="utf-8").strip()
+    model_rel = "models/PP-OCRv6_medium_rec_onnx/inference.onnx"
+    cfg_rels = [
+        "ocr_v2/assets/character_dict.json",
+        "configs/formats/format_original.yaml",
+    ]
+    models_map = {}
+    if (root / model_rel).is_file():
+        models_map[model_rel] = {
+            "sha256": sha256_file(root / model_rel),
+            "size": (root / model_rel).stat().st_size,
+        }
+    configs_map = {}
+    for rel in cfg_rels:
+        p = root / rel
+        if p.is_file():
+            configs_map[rel] = {
+                "sha256": sha256_file(p),
+                "size": p.stat().st_size,
+            }
+    canonical_models = json.dumps({"models": models_map, "configs": configs_map}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    mm_hash = hashlib.sha256(canonical_models).hexdigest()
+    mm_payload = {
+        "version": ver,
+        "models": models_map,
+        "configs": configs_map,
+        "manifest_hash": mm_hash,
+    }
+    (root / "models" / "manifest.json").write_text(json.dumps(mm_payload, indent=2) + "\n", encoding="utf-8")
+
+
 def main() -> int:
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    update_models_manifest(ROOT)
     files_map: dict[str, str] = {}
     for p in collect_production_files(ROOT):
         rel = p.relative_to(ROOT).as_posix()

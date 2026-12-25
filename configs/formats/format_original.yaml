@@ -106,8 +106,8 @@ fields:
       canny_high: 150
       threshold: 80
     m7_cell_rules:
-      crop_remedy: "border_remove_pad_4pct"
-      crop_pad_pct: 0.04
+      crop_remedy: "border_remove_nopad"
+      crop_pad_pct: 0.0
       remove_border: true
       min_batch_width: 256
       enable_visual_stacked_fraction: true

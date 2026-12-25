@@ -641,6 +641,31 @@ def process_sheet_bytes(
         all_raw_reasons.append(f"TOTAL_MARKS_REVIEW_{','.join(tm_res.get('flags', []))}")
     if marks_sum_dict and marks_sum_dict.get("status") in ("MISMATCH", "POSSIBLE_GRACE"):
         all_raw_reasons.append(f"MARKS_SUM_{marks_sum_dict.get('status')}")
+    if q_marks_list:
+        _q_review_triggers = {
+            "needs_review",
+            "UNCERTAIN_READ",
+            "NON_HALF_MULTIPLE",
+            "OUT_OF_RANGE",
+            "NON_NUMERIC",
+            "PARSE_FAILED",
+            "UNREADABLE",
+            "POOR_GRID_ALIGNMENT",
+            "TABLE_DETECTION_FAILED",
+            "SUGGESTED_FROM_SUM",
+            "INCOMPLETE_EXPRESSION",
+        }
+        for qm in q_marks_list:
+            q_flgs = [f for f in qm.get("flags", []) if f in _q_review_triggers]
+            if q_flgs:
+                if "POOR_GRID_ALIGNMENT" in q_flgs:
+                    all_raw_reasons.append("POOR_GRID_ALIGNMENT")
+                elif "OUT_OF_RANGE" in q_flgs:
+                    all_raw_reasons.append("OUT_OF_RANGE")
+                elif "NON_HALF_MULTIPLE" in q_flgs:
+                    all_raw_reasons.append("NON_HALF_MULTIPLE")
+                else:
+                    all_raw_reasons.append(f"Q_MARKS_REVIEW_Q{qm.get('q')}")
     rescan_rec, needs_rev, all_clean = classify_flags(all_raw_reasons)
 
     t_total = t_decode + t_loc + t_fmt + t_align + t_crop + t_read + t_qmarks

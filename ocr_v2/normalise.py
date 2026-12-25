@@ -1,7 +1,6 @@
-# FORMAT B FROZEN — shared with Format A. Changes here affect both formats.
 """
 ocr_v2.normalise: Image decoding, EXIF orientation correction, canonical resizing,
-and enrolment-comb based page deskew and translation alignment.
+and color-agnostic enrolment-comb page deskew and translation alignment (Format 1).
 """
 
 from dataclasses import dataclass, field
@@ -314,7 +313,7 @@ class PageNormaliser:
 
         if abs(rot_angle) > 15.0:
             reasons.append(f"RESCAN_RECOMMENDED: EXCESSIVE_SKEW_{rot_angle:.1f}_DEG")
-            return AlignmentResult(
+            res = AlignmentResult(
                 image=img_can,
                 transform=TransformMatrix(rot_deg=rot_angle),
                 quality_score=quality * 0.5,
@@ -322,6 +321,8 @@ class PageNormaliser:
                 review_reasons=reasons,
                 comb_box=rect,
             )
+            res.oriented_canonical = img_can
+            return res
 
         # Expected nominal comb center
         if format_config and "fields" in format_config and "enrollment_no" in format_config["fields"]:

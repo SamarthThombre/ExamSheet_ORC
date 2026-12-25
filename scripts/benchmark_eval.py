@@ -32,7 +32,7 @@ from app.routers_v2 import get_pipeline, process_sheet_bytes
 MCA_2026_GT = {
     "mca_01_0801CA241099.jpg": {
         "enrolment": "0801CA241099",
-        "subject_code": ["CT20005", "CT20004"],
+        "subject_code": "CT20005",
         "q_marks": [10.0, 11.5, 8.0, 8.0, 5.5],
         "grand_total": None,  # Blank box on cover sheet
     },

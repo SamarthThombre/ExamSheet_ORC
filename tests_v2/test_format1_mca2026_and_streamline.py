@@ -51,15 +51,15 @@ def _recolor_red_to_blue(bgr: np.ndarray) -> np.ndarray:
 # ==============================================================================
 
 @pytest.mark.parametrize(
-    "filename,exp_enrol,exp_subj,exp_tot,exp_q",
+    "filename,exp_enrol,exp_subj,exp_tot,exp_q,min_q_exact,expect_review",
     [
-        ("mca_01_0801CA241099.jpg", "0801CA241099", ("CT20005", "CT20004"), None, [10.0, 11.5, 8.0, 8.0, 5.5]),
-        ("mca_02_0801CA241075.jpg", "0801CA241075", ("CT20005",), 29, [7.5, 5.5, 5.5, 6.0, 4.5]),
-        ("mca_03_0801CA241111.jpg", "0801CA241111", ("CT20005",), 39, [10.5, 7.5, 7.0, 8.0, 5.5]),
-        ("mca_04_0801CA241048.jpg", "0801CA241048", ("CT20005",), 45, [9.0, 8.0, 7.5, 8.5, 12.5]),
+        ("mca_01_0801CA241099.jpg", "0801CA241099", "CT20005", None, [10.0, 11.5, 8.0, 8.0, 5.5], 5, True),
+        ("mca_02_0801CA241075.jpg", "0801CA241075", "CT20005", 29, [7.5, 5.5, 5.5, 6.0, 4.5], 5, True),
+        ("mca_03_0801CA241111.jpg", "0801CA241111", "CT20005", 39, [10.5, 7.5, 7.0, 8.0, 5.5], 5, True),
+        ("mca_04_0801CA241048.jpg", "0801CA241048", "CT20005", 45, [9.0, 8.0, 7.5, 8.5, 12.5], 4, True),
     ],
 )
-def test_mca_2026_real_photos_end_to_end(filename, exp_enrol, exp_subj, exp_tot, exp_q):
+def test_mca_2026_real_photos_end_to_end(filename, exp_enrol, exp_subj, exp_tot, exp_q, min_q_exact, expect_review):
     img_path = MCA_DIR / filename
     if not img_path.exists():
         pytest.skip(f"M.C.A. fixture missing: {img_path}")
@@ -77,14 +77,14 @@ def test_mca_2026_real_photos_end_to_end(filename, exp_enrol, exp_subj, exp_tot,
     assert res["detected_format"] == "format_original"
     assert "PAGE_ROTATED_180_CORRECTED" not in res["alignment"]["review_reasons"]
     assert res["enrolment"]["value"] == exp_enrol
-    assert res["subject_code"]["value"] in exp_subj
+    assert res["subject_code"]["value"] == exp_subj
     assert res["total_marks"]["value"] == exp_tot
+    assert res["overall_needs_review"] is expect_review
 
     got_q = [q.get("value") for q in res["q_marks"]]
     assert len(got_q) == 5
-    # Verify high Q-cell match rate even on 768px compressed camera photos
     exact_q = sum(1 for pv, gv in zip(got_q, exp_q) if pv is not None and abs(float(pv) - float(gv)) < 1e-3)
-    assert exact_q >= 3, f"Expected >=3/5 Q cells exact on {filename}, got {got_q} vs {exp_q}"
+    assert exact_q >= min_q_exact, f"Expected >={min_q_exact}/5 Q cells exact on {filename}, got {got_q} vs {exp_q}"
 
 
 # ==============================================================================
@@ -211,6 +211,9 @@ def test_onnx_inference_consolidated_max_two_calls():
 
 def test_manifest_integrity_and_tamper_detection(tmp_path):
     assert verify_manifest_integrity(ROOT / "manifest.json") == []
+    models_manifest = json.loads((ROOT / "models" / "manifest.json").read_text(encoding="utf-8"))
+    assert "configs/formats/format_v2.yaml" not in models_manifest.get("configs", {})
+    assert "configs/formats/format_original.yaml" in models_manifest.get("configs", {})
 
     # Simulate tampering one manifest hash and confirm failure is raised
     fake_manifest = tmp_path / "manifest.json"

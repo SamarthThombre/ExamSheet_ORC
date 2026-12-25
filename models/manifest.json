@@ -1,5 +1,5 @@
 {
-  "version": "2.1.2",
+  "version": "2.7.0",
   "models": {
     "models/PP-OCRv6_medium_rec_onnx/inference.onnx": {
       "sha256": "9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba",
@@ -12,13 +12,9 @@
       "size": 131087
     },
     "configs/formats/format_original.yaml": {
-      "sha256": "8f7e39475edecdd7b3ba63b4c58b134bbad6fd2525df5b4ceadf4b536b3534f7",
-      "size": 3607
-    },
-    "configs/formats/format_v2.yaml": {
-      "sha256": "85db095871e51669e648ce59b899ddf57c8c6322d763e44c9e51cb2c84e57d06",
-      "size": 3267
+      "sha256": "e3be4c8438bcbe35cfdbbdb790cc2ef0c6330eb5f4822693d833becde8a86f41",
+      "size": 3714
     }
   },
-  "manifest_hash": "24d71e4ade9c8639ce077ffc832fbbb731c5390d503ca58a899ec4472ab83ab0"
+  "manifest_hash": "a40835af24a07309970654aeae176465cb27794881d4af9220147c5332740e21"
 }

@@ -644,7 +644,14 @@ class BatchedONNXReader:
         if len(preds) >= 2:
             raw_l2, conf_l2 = str(preds[1].get("rec_text", "")).strip(), float(preds[1].get("rec_score", 0.0))
             c_l2, v_l2 = parse_subject_code_shape_grammar(raw_l2, cfg=cfg)
-            if v_l1 and (not v_l2 or conf_l1 >= 0.70 or conf_l1 >= conf_l2):
+            # If dual slash-separated code clipped the first token in raw_l1 while raw_l2 recovered it cleanly, prefer c_l2
+            first_tok1 = raw_l1.split("/", 1)[0] if "/" in raw_l1 else ""
+            first_tok2 = raw_l2.split("/", 1)[0] if "/" in raw_l2 else ""
+            _, v_first1 = parse_subject_code_shape_grammar(first_tok1, cfg=cfg) if first_tok1 else (None, True)
+            _, v_first2 = parse_subject_code_shape_grammar(first_tok2, cfg=cfg) if first_tok2 else (None, False)
+            if v_l2 and conf_l2 >= 0.80 and "/" in raw_l1 and "/" in raw_l2 and not v_first1 and v_first2:
+                chosen_code, shape_valid, chosen_conf, raw_l = c_l2, v_l2, conf_l2, raw_l2
+            elif v_l1 and (not v_l2 or conf_l1 >= 0.70 or conf_l1 >= conf_l2):
                 chosen_code, shape_valid, chosen_conf, raw_l = c_l1, v_l1, conf_l1, raw_l1
             elif v_l2:
                 chosen_code, shape_valid, chosen_conf, raw_l = c_l2, v_l2, conf_l2, raw_l2

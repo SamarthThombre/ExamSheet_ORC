@@ -1,7 +1,6 @@
-# FORMAT B FROZEN — shared with Format A. Changes here affect both formats.
 """
-ocr_v2.table: Dual-anchor table detectors with configuration-driven parameters
-and fast downscaled Hough rotation deskew for Format A and Format B.
+ocr_v2.table: Dual-anchor table detector with configuration-driven parameters
+and fast downscaled Hough rotation deskew for Format 1 (format_original).
 """
 
 from typing import List, Tuple, Dict, Any, Optional
@@ -15,7 +14,7 @@ PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent
 
 class DualAnchorTableDetector:
     """
-    Configuration-driven table detector for exam cover sheets (Format A and Format B).
+    Configuration-driven table detector for Format 1 (format_original) cover sheets.
     Uses top header anchor and bottom grand-total anchor.
     Local deskew via Hough transform restricted to +/- 10 degrees on downscaled ROI.
     """

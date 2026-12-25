@@ -328,6 +328,9 @@
       if (upper.startsWith('TOTAL_MARKS_REVIEW')) {
         return 'Total marks formula needs verification';
       }
+      if (upper.startsWith('Q_MARKS_REVIEW')) {
+        return 'Question marks cell needs verification';
+      }
       if (upper.startsWith('NO_KNOWN_CODE_MATCH')) {
         return 'Subject code not recognized';
       }
@@ -341,17 +344,17 @@
         upper === 'UNKNOWN_LAYOUT' ||
         upper === 'NO_VALUES'
       ) {
-        return 'Sheet not recognised. Scan the whole sheet in colour with the scanner.';
+        return 'Sheet not recognised. Scan the whole Format 1 cover sheet clearly.';
       }
       if (
         upper.startsWith('RESCAN_RECOMMENDED') ||
         upper.startsWith('COMB_TOUCHES_PAGE_EDGE') ||
         upper.startsWith('COMB_NOT_FULLY_DETECTED')
       ) {
-        return 'Sheet not recognised. Scan the whole sheet in colour with the scanner.';
+        return 'Sheet not recognised. Scan the whole Format 1 cover sheet clearly.';
       }
       if (upper.startsWith('PAGE_CUT_OFF_OR_UNRECOGNISED')) {
-        return 'Sheet not recognised. Scan the whole sheet in colour with the scanner.';
+        return 'Sheet not recognised. Scan the whole Format 1 cover sheet clearly.';
       }
       if (upper.startsWith('EXCESSIVE_SKEW') || upper.startsWith('HIGH_SKEW')) {
         return 'Page is tilted. Rescan recommended';
@@ -400,6 +403,7 @@
         upper.startsWith('POOR_GRID_ALIGNMENT') ||
         upper.startsWith('NON_HALF_MULTIPLE') ||
         upper.startsWith('TOTAL_MARKS_REVIEW') ||
+        upper.startsWith('Q_MARKS_REVIEW') ||
         upper.startsWith('LOW_COMB_QUALITY') ||
         upper.startsWith('CROP_STATUS_') ||
         upper.startsWith('ALIGNMENT_') ||
@@ -3110,7 +3114,9 @@
       const tmFlags = Array.isArray(item.total_marks.flags) ? item.total_marks.flags : [];
       const tmReview = tmFlags.includes('needs_review') ||
         (Array.isArray(data.review_reasons) && data.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW')));
-      item.needs_review = eReview || aReview || tmReview;
+      const qReview = Boolean(data.needs_review) ||
+        (Array.isArray(data.review_reasons) && data.review_reasons.some(r => String(r).startsWith('Q_MARKS_REVIEW')));
+      item.needs_review = eReview || aReview || tmReview || qReview;
     }
   }
 
@@ -3462,7 +3468,8 @@
         const tmFlags = sheet.total_marks && Array.isArray(sheet.total_marks.flags) ? sheet.total_marks.flags : [];
         const tmReview = tmFlags.includes('needs_review') ||
           sheet.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW'));
-        sheet.needs_review = eReview || aReview || tmReview || isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch || !health.isOk;
+        const qReview = sheet.review_reasons.some(r => String(r).startsWith('Q_MARKS_REVIEW'));
+        sheet.needs_review = eReview || aReview || tmReview || qReview || isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch || !health.isOk;
         if (!health.isOk && sheet.review_reasons.length === 0 && health.reasons.length > 0) {
           sheet.review_reasons.push(health.reasons[0]);
         }

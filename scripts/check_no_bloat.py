@@ -102,8 +102,26 @@ def main() -> int:
                 if pat.search(line):
                     errors.append(f"Forbidden color-mask heuristic in {rel}:{idx}: {line.strip()}")
 
-    # 4. Manifest tamper check
+    # 4. Manifest tamper check (root manifest.json + models/manifest.json)
     errors.extend(verify_manifest_integrity(ROOT / "manifest.json"))
+
+    models_manifest = ROOT / "models" / "manifest.json"
+    if not models_manifest.exists():
+        errors.append("models/manifest.json not found")
+    else:
+        mm = json.loads(models_manifest.read_text(encoding="utf-8"))
+        for section in ("models", "configs"):
+            for rel, meta in (mm.get(section) or {}).items():
+                if "format_v2" in rel:
+                    errors.append(f"Stale format_v2 entry in models/manifest.json: {rel}")
+                    continue
+                fp = ROOT / rel
+                if not fp.exists():
+                    errors.append(f"Missing models/manifest.json file: {rel}")
+                    continue
+                actual_sha = _sha256(fp)
+                if actual_sha != meta.get("sha256"):
+                    errors.append(f"models/manifest.json SHA-256 drift for {rel}")
 
     if errors:
         print("NO-BLOAT / INTEGRITY CHECK FAILED:")
