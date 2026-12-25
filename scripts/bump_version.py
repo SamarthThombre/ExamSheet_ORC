@@ -66,14 +66,10 @@ def bump_version(new_version: str, root: Path = ROOT, regenerate_manifests: bool
     )
 
     if regenerate_manifests:
-        for script_rel in (
-            Path("experiments/m7b/make_manifest.py"),
-            Path("experiments/deploy2c/make_manifest.py"),
-        ):
-            script_path = root / script_rel
-            res = subprocess.run([sys.executable, str(script_path)], cwd=str(root), check=False)
-            if res.returncode != 0:
-                raise RuntimeError(f"Manifest script failed: {script_rel} (exit {res.returncode})")
+        upd_script = root / "scripts" / "update_manifest.py"
+        res = subprocess.run([sys.executable, str(upd_script)], cwd=str(root), check=False)
+        if res.returncode != 0:
+            raise RuntimeError(f"Manifest script failed: scripts/update_manifest.py (exit {res.returncode})")
 
 
 def main() -> int:

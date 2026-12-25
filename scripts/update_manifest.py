@@ -13,7 +13,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+TEXT_EXTS = {".py", ".yaml", ".yml", ".json", ".txt", ".sh", ".md", ".js", ".html", ".css", ""}
+
+
 def sha256_file(path: Path) -> str:
+    if path.suffix.lower() in TEXT_EXTS:
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        return hashlib.sha256(data).hexdigest()
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):

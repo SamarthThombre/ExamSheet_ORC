@@ -12,9 +12,9 @@
       "size": 131087
     },
     "configs/formats/format_original.yaml": {
-      "sha256": "e3be4c8438bcbe35cfdbbdb790cc2ef0c6330eb5f4822693d833becde8a86f41",
+      "sha256": "794a32dd62f9fe0342d90294fe2cfc25c27804161a09a22d4dac793aa41c43b5",
       "size": 3714
     }
   },
-  "manifest_hash": "a40835af24a07309970654aeae176465cb27794881d4af9220147c5332740e21"
+  "manifest_hash": "18aa2b0f25d272fc511ba705e46eb6c1d7f549f3cdc81fed9f782cfc1ebfa2f0"
 }
