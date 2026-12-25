@@ -119,6 +119,7 @@ def resolve_host_dylib_path(
     rpaths: Optional[list[str]] = None,
     fallback_lib_dirs: Optional[list[Path]] = None,
     executable_path: Optional[Path] = None,
+    use_default_python_dirs: bool = True,
 ) -> Optional[Path]:
     """Resolve a host Mach-O OpenSSL dependency to its concrete .dylib file on disk."""
     dep_name = Path(dep_path.replace("\\", "/")).name
@@ -136,13 +137,15 @@ def resolve_host_dylib_path(
             candidates.append(direct)
 
     # Also check Python runtime lib directories as fallback if build-time paths differ
-    default_dirs = [
-        origin_file.resolve().parent.parent.parent,
-        Path(sys.base_prefix) / "lib",
-        Path(sys.prefix) / "lib",
-        (executable_path or Path(sys.executable)).resolve().parent.parent / "lib",
-        Path(f"/Library/Frameworks/Python.framework/Versions/{sys.version_info.major}.{sys.version_info.minor}/lib"),
-    ]
+    default_dirs: list[Path] = []
+    if use_default_python_dirs:
+        default_dirs = [
+            origin_file.resolve().parent.parent.parent,
+            Path(sys.base_prefix) / "lib",
+            Path(sys.prefix) / "lib",
+            (executable_path or Path(sys.executable)).resolve().parent.parent / "lib",
+            Path(f"/Library/Frameworks/Python.framework/Versions/{sys.version_info.major}.{sys.version_info.minor}/lib"),
+        ]
     for d in list(fallback_lib_dirs or []) + default_dirs:
         candidates.append(d / dep_name)
 

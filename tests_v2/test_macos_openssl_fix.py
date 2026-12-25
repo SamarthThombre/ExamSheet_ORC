@@ -75,8 +75,17 @@ def test_resolve_host_dylib_ignores_site_packages_and_resolves_rpath(tmp_path):
         "/does/not/exist/libssl.3.dylib",
         origin_file=isolated_so,
         fallback_lib_dirs=[cv2_dir],
+        use_default_python_dirs=False,
     )
     assert cv2_only is None
+
+    # Default Python dir search must still never pick missing bogus dylib even from cv2
+    missing_with_defaults = resolve_host_dylib_path(
+        "/does/not/exist/libssl_nonexistent_fixture.3.dylib",
+        origin_file=isolated_so,
+        fallback_lib_dirs=[cv2_dir],
+    )
+    assert missing_with_defaults is None
 
 
 def test_patch_bundle_openssl_isolates_ssl_and_hashlib_from_cv2(tmp_path):
