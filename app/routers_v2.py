@@ -16,6 +16,7 @@ import threading
 import time
 import logging
 import os
+import sys
 import base64
 import cv2
 
@@ -37,7 +38,6 @@ from app.validators import (
 )
 from ocr_v2.normalise import PageNormaliser
 from ocr_v2.page_localiser import PageLocaliser
-from ocr_v2.formats import FormatDetector
 from ocr_v2.fields import FieldCropper, extract_total_crop_m7, check_total_clipped, crop_subject_code_single_line
 from ocr_v2.reader import BatchedONNXReader
 from ocr_v2.batch import BatchSubjectCodeConsensus
@@ -76,7 +76,6 @@ class OCRv2Pipeline:
         logger.info("Initializing OCR v2 pipeline components...")
         self.normaliser = PageNormaliser()
         self.localiser = PageLocaliser()
-        self.detector = FormatDetector()
         self.configs = {}
         config_dir = settings.BUNDLE_DIR / "configs" / "formats"
         for f in config_dir.glob("*.yaml"):
@@ -136,6 +135,80 @@ def _norm_box(x1: float, y1: float, x2: float, y2: float, w: int, h: int) -> Opt
         round(max(0.0, min(1.0, float(x2) / w)), 4),
         round(max(0.0, min(1.0, float(y2) / h)), 4),
     ]
+
+
+def _build_unrecognised_sheet_response(
+    filename: str,
+    page_status_val: str,
+    page_conf_val: Optional[float],
+    page_quad_val: Any,
+    layout_confidence: float,
+    rescan_rec: bool,
+    needs_rev: bool,
+    reasons_clean: List[str],
+    field_reasons: List[str],
+    extract_total_marks: bool,
+    t_decode: float,
+    t_loc: float,
+    t_fmt: float,
+    t_align: float = 0.0,
+) -> Dict[str, Any]:
+    """Builds standardized UNKNOWN / unrecognised API response for fast pre-gate exits."""
+    return {
+        "filename": filename,
+        "format_id": "UNKNOWN",
+        "detected_format": "UNKNOWN",
+        "layout_confidence": round(float(layout_confidence), 4),
+        "page_status": page_status_val,
+        "page_confidence": page_conf_val,
+        "page_quad": page_quad_val,
+        "rescan_recommended": rescan_rec,
+        "needs_review": needs_rev,
+        "review_reasons": reasons_clean,
+        "overall_needs_review": needs_rev,
+        "enrolment": {
+            "value": None,
+            "raw_text": "",
+            "confidence": 0.0,
+            "char_confidences": [],
+            "needs_review": True,
+            "rescan_recommended": True,
+            "review_reasons": list(field_reasons),
+        },
+        "subject_code": {
+            "value": None,
+            "raw_text": "",
+            "confidence": 0.0,
+            "matched_code": None,
+            "needs_review": True,
+            "rescan_recommended": True,
+            "review_reasons": list(field_reasons),
+        },
+        "total_marks": {
+            "value": None,
+            "raw_text": "",
+            "confidence": 0.0,
+            "flags": list(field_reasons),
+        } if extract_total_marks else {"status": "SKIPPED"},
+        "alignment": {
+            "dx": 0.0,
+            "dy": 0.0,
+            "rot_deg": 0.0,
+            "quality_score": 0.0,
+            "needs_review": True,
+            "rescan_recommended": True,
+            "review_reasons": list(field_reasons),
+        },
+        "latency_ms": {
+            "decode": round(t_decode, 2),
+            "page_localise": round(t_loc, 2),
+            "format_detect": round(t_fmt, 2),
+            "normalise": round(t_align, 2),
+            "crop": 0.0,
+            "read": 0.0,
+            "total": round(t_decode + t_loc + t_fmt + t_align, 2),
+        },
+    }
 
 
 def process_sheet_bytes(
@@ -268,78 +341,39 @@ def process_sheet_bytes(
     if loc_res is not None and loc_res.normalised_image is not None:
         img = loc_res.normalised_image
 
-    # 3. Single Canonical 1600w Resize + Format Detection
+    # 3. Single Canonical 1600w Resize + Lightweight Pre-Gate (<1 ms)
     t1 = time.perf_counter()
     can_bgr, _ = pipeline.normaliser.resize_to_canonical_width(img)
     can_gray = cv2.cvtColor(can_bgr, cv2.COLOR_BGR2GRAY) if can_bgr.ndim == 3 else can_bgr
-    fmt_res = pipeline.detector.identify(img, can_gray=can_gray)
-    format_id = fmt_res.format_id
+    canvas_ok, _, canvas_reasons, _ = pipeline.normaliser.validate_canvas(img, can_gray=can_gray)
+    format_id = "format_original"
     fmt_cfg = pipeline.configs.get(format_id)
     t_fmt = (time.perf_counter() - t1) * 1000.0
 
-    if format_id == "UNKNOWN" or fmt_cfg is None:
-        all_raw_reasons = ["UNKNOWN_FORMAT"] + fmt_res.reasons
+    if not canvas_ok or fmt_cfg is None:
+        all_raw_reasons = ["UNKNOWN_FORMAT"] + canvas_reasons
         rescan_rec, needs_rev, all_clean = classify_flags(all_raw_reasons)
-        if any("INVALID_ASPECT_RATIO" in r for r in fmt_res.reasons):
+        field_reasons = ["UNKNOWN_FORMAT"]
+        if any("INVALID_ASPECT_RATIO" in r for r in canvas_reasons):
             rescan_rec = True
             if "PARTIAL_SHEET" not in all_clean:
                 all_clean.append("PARTIAL_SHEET")
-        resp_dict = {
-            "filename": filename,
-            "format_id": "UNKNOWN",
-            "detected_format": "UNKNOWN",
-            "layout_confidence": round(float(fmt_res.confidence), 4),
-            "page_status": page_status_val,
-            "page_confidence": page_conf_val,
-            "page_quad": page_quad_val,
-            "rescan_recommended": rescan_rec,
-            "needs_review": needs_rev,
-            "review_reasons": all_clean,
-            "overall_needs_review": needs_rev,
-            "enrolment": {
-                "value": None,
-                "raw_text": "",
-                "confidence": 0.0,
-                "char_confidences": [],
-                "needs_review": True,
-                "rescan_recommended": True,
-                "review_reasons": ["UNKNOWN_FORMAT", "PARTIAL_SHEET"] if "PARTIAL_SHEET" in all_clean else ["UNKNOWN_FORMAT"],
-            },
-            "subject_code": {
-                "value": None,
-                "raw_text": "",
-                "confidence": 0.0,
-                "matched_code": None,
-                "needs_review": True,
-                "rescan_recommended": True,
-                "review_reasons": ["UNKNOWN_FORMAT", "PARTIAL_SHEET"] if "PARTIAL_SHEET" in all_clean else ["UNKNOWN_FORMAT"],
-            },
-            "total_marks": {
-                "value": None,
-                "raw_text": "",
-                "confidence": 0.0,
-                "flags": ["UNKNOWN_FORMAT", "PARTIAL_SHEET"] if "PARTIAL_SHEET" in all_clean else ["UNKNOWN_FORMAT"],
-            } if extract_total_marks else {"status": "SKIPPED"},
-            "alignment": {
-                "dx": 0.0,
-                "dy": 0.0,
-                "rot_deg": 0.0,
-                "quality_score": 0.0,
-                "needs_review": True,
-                "rescan_recommended": True,
-                "review_reasons": ["UNKNOWN_FORMAT"],
-            },
-            "latency_ms": {
-                "decode": round(t_decode, 2),
-                "page_localise": round(t_loc, 2),
-                "format_detect": round(t_fmt, 2),
-                "normalise": 0.0,
-                "crop": 0.0,
-                "read": 0.0,
-                "total": round(t_decode + t_loc + t_fmt, 2),
-            },
-        }
-        return resp_dict
+            field_reasons.append("PARTIAL_SHEET")
+        return _build_unrecognised_sheet_response(
+            filename=filename,
+            page_status_val=page_status_val,
+            page_conf_val=page_conf_val,
+            page_quad_val=page_quad_val,
+            layout_confidence=0.0,
+            rescan_rec=rescan_rec,
+            needs_rev=needs_rev,
+            reasons_clean=all_clean,
+            field_reasons=field_reasons,
+            extract_total_marks=extract_total_marks,
+            t_decode=t_decode,
+            t_loc=t_loc,
+            t_fmt=t_fmt,
+        )
 
     use_m7 = (
         bool(fmt_cfg.get("m7_rules_enabled", True))
@@ -347,7 +381,7 @@ def process_sheet_bytes(
         else (True if enable_m7_rules is None else bool(enable_m7_rules))
     )
 
-    # 4. Alignment (reuses pre-resized canonical image when unflipped)
+    # 4. Single-pass Orientation Check, Comb Detection, Cover Gate & Deskew Alignment
     t2 = time.perf_counter()
     align_res = pipeline.normaliser.align_page(
         img,
@@ -356,12 +390,34 @@ def process_sheet_bytes(
         align_mode="comb_center",
         pre_can=can_bgr,
         pre_can_gray=can_gray,
+        enforce_cover_gate=True,
     )
+    t_align = (time.perf_counter() - t2) * 1000.0
+
+    if not align_res.is_valid_cover:
+        all_raw_reasons = ["UNKNOWN_FORMAT"] + list(align_res.review_reasons or [])
+        _, _, all_clean = classify_flags(all_raw_reasons)
+        return _build_unrecognised_sheet_response(
+            filename=filename,
+            page_status_val=page_status_val,
+            page_conf_val=page_conf_val,
+            page_quad_val=page_quad_val,
+            layout_confidence=align_res.quality_score,
+            rescan_rec=True,
+            needs_rev=True,
+            reasons_clean=all_clean,
+            field_reasons=["UNKNOWN_FORMAT"],
+            extract_total_marks=extract_total_marks,
+            t_decode=t_decode,
+            t_loc=t_loc,
+            t_fmt=t_fmt,
+            t_align=t_align,
+        )
+
     work_can = align_res.image if (align_res.image is not None and align_res.image.size > 0) else can_bgr
     gt_can = getattr(align_res, "oriented_canonical", None)
     if gt_can is None or gt_can.size == 0:
         gt_can = can_bgr
-    t_align = (time.perf_counter() - t2) * 1000.0
 
     # 5. Field cropping (single oriented, aligned canvas)
     t3 = time.perf_counter()
@@ -380,7 +436,9 @@ def process_sheet_bytes(
 
     sc_l = None
     if use_m7 and fmt_cfg and "subject_code" in fmt_cfg.get("fields", {}):
-        sc_l, _, _, _ = crop_subject_code_single_line(work_can, format_id, cfg=fmt_cfg)
+        sc_l, _, _, _ = crop_subject_code_single_line(
+            work_can, format_id, comb_box=align_res.comb_box, cfg=fmt_cfg
+        )
 
     gt_crop = None
     match_score = 1.0
@@ -489,18 +547,17 @@ def process_sheet_bytes(
                 if use_m7 and detect_crossed_out_cell(crop_j, cfg=m7_c_cfg):
                     crossed_flags[j] = True
                     continue
-                if use_m7 and m7_c_cfg.get("enable_visual_stacked_fraction", True):
-                    v_det, s_crop = detect_visual_stacked_fraction(crop_j, cfg=m7_c_cfg)
-                    if v_det:
-                        vis_det_flags[j] = True
-                        batch_q_crops.append(s_crop)
-                        batch_q_indices.append(j)
-                        continue
+                # Remove border lines BEFORE visual stacked-fraction detection so table borders never trigger false chops
                 rec_c = (
                     apply_crop_remedy(crop_j, pad_pct=float(m7_c_cfg.get("crop_pad_pct", 0.0)), remove_border=True)
                     if (use_m7 and m7_c_cfg.get("remove_border", False))
                     else crop_j
                 )
+                if use_m7 and m7_c_cfg.get("enable_visual_stacked_fraction", True):
+                    v_det, s_crop = detect_visual_stacked_fraction(rec_c, cfg=m7_c_cfg)
+                    if v_det:
+                        vis_det_flags[j] = True
+                        rec_c = s_crop
                 if rec_c.ndim == 3:
                     rec_c = cv2.cvtColor(cv2.cvtColor(rec_c, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
                 batch_q_crops.append(rec_c)
@@ -684,11 +741,16 @@ def process_sheet_bytes(
         s_raw_txt = s_res.raw_text if s_res else ""
         s_conf_val = round(s_res.confidence, 4) if s_res else 0.0
 
+    layout_conf = max(
+        float(align_res.quality_score),
+        0.72 if getattr(align_res, "comb_v_bars", 0) >= 10 else float(align_res.quality_score),
+    )
+
     resp_dict = {
         "filename": filename,
         "format_id": format_id,
         "detected_format": format_id,
-        "layout_confidence": round(float(fmt_res.confidence), 4),
+        "layout_confidence": round(min(1.0, layout_conf), 4),
         "page_status": page_status_val,
         "page_confidence": page_conf_val,
         "page_quad": page_quad_val,

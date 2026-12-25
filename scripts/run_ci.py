@@ -33,7 +33,7 @@ def main():
         ("No-Bloat, Color-Agnostic & Manifest Integrity", [py_exe, str(ROOT / "scripts" / "check_no_bloat.py")]),
         ("Version Sync Check", [py_exe, str(ROOT / "scripts" / "check_version_sync.py")]),
         ("Outbound Network Static Audit", [py_exe, str(ROOT / "scripts" / "scan_outbound_network.py")]),
-        ("v2 Test Suite", [py_exe, "-m", "pytest", "tests_v2/"]),
+        ("v2 Test Suite", [py_exe, "-m", "pytest", "-rA", "--tb=short", "tests_v2/"]),
     ]
 
     for name, cmd in steps:

@@ -89,31 +89,14 @@ class DualAnchorTableDetector:
         hough_cfg = q_cfg.get("hough_rotation", {})
         est_rot = self.estimate_rotation(c_can, hough_cfg)
 
-        cx, cy = w / 2.0, h * 0.60
-        M = cv2.getRotationMatrix2D((cx, cy), -est_rot, 1.0)
-        deskewed = cv2.warpAffine(c_can, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-
-        # 1. Top Header Anchor
-        tmpl_hdr = self._get_template(q_cfg["templates"]["header"])
-        if tmpl_hdr is None:
-            return [], [], {"status": "UNAVAILABLE", "reason": "MISSING_HEADER_TEMPLATE"}
-        th_h, th_w = tmpl_hdr.shape[:2]
-        win_hdr_cfg = q_cfg["search_windows"]["header"]
-        if all(isinstance(v, float) and 0.0 <= v <= 1.0 for v in win_hdr_cfg):
-            hy1, hy2 = int(win_hdr_cfg[0] * h), int(win_hdr_cfg[1] * h)
-            hx1, hx2 = int(win_hdr_cfg[2] * w), min(w, int(win_hdr_cfg[3] * w))
+        if abs(est_rot) < 0.35:
+            deskewed = c_can
         else:
-            hy1, hy2 = int(win_hdr_cfg[0]), int(win_hdr_cfg[1])
-            hx1, hx2 = int(win_hdr_cfg[2]), min(w, int(win_hdr_cfg[3]))
-        win_hdr = deskewed[hy1:hy2, hx1:hx2]
-        res_hdr = cv2.matchTemplate(win_hdr, tmpl_hdr, cv2.TM_CCOEFF_NORMED)
-        _, mv_hdr, _, ml_hdr = cv2.minMaxLoc(res_hdr)
-        if mv_hdr < q_cfg["thresholds"]["header_min_val"]:
-            return [], [], {"status": "UNAVAILABLE", "reason": "HEADER_ANCHOR_NOT_FOUND", "score": float(mv_hdr)}
-        hdr_x = hx1 + ml_hdr[0]
-        hdr_y = hy1 + ml_hdr[1]
+            cx, cy = w / 2.0, h * 0.60
+            M = cv2.getRotationMatrix2D((cx, cy), -est_rot, 1.0)
+            deskewed = cv2.warpAffine(c_can, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
-        # 2. Grand Total Anchor
+        # 1. Grand Total Anchor (matched first so Total column X is constrained right of GT)
         tmpl_gt = self._get_template(q_cfg["templates"]["grand_total"])
         if tmpl_gt is None:
             return [], [], {"status": "UNAVAILABLE", "reason": "MISSING_GT_TEMPLATE"}
@@ -127,6 +110,29 @@ class DualAnchorTableDetector:
             return [], [], {"status": "UNAVAILABLE", "reason": "GT_ANCHOR_NOT_FOUND", "score": float(mv_gt)}
         gt_x = gx1 + ml_gt[0]
         gt_y = gy1 + ml_gt[1]
+
+        # 2. Top Header Anchor (strictly right of Grand Total anchor: hdr_x >= gt_x + 340)
+        tmpl_hdr = self._get_template(q_cfg["templates"]["header"])
+        if tmpl_hdr is None:
+            return [], [], {"status": "UNAVAILABLE", "reason": "MISSING_HEADER_TEMPLATE"}
+        th_h, th_w = tmpl_hdr.shape[:2]
+        win_hdr_cfg = q_cfg["search_windows"]["header"]
+        if all(isinstance(v, float) and 0.0 <= v <= 1.0 for v in win_hdr_cfg):
+            hy1, hy2 = int(win_hdr_cfg[0] * h), int(win_hdr_cfg[1] * h)
+            hx1, hx2 = int(win_hdr_cfg[2] * w), min(w, int(win_hdr_cfg[3] * w))
+        else:
+            hy1, hy2 = int(win_hdr_cfg[0]), int(win_hdr_cfg[1])
+            hx1, hx2 = int(win_hdr_cfg[2]), min(w, int(win_hdr_cfg[3]))
+        hx1_eff = max(hx1, gt_x + 340)
+        if hx2 - hx1_eff < th_w or hy2 - hy1 < th_h:
+            return [], [], {"status": "UNAVAILABLE", "reason": "HEADER_ANCHOR_NOT_FOUND", "score": 0.0}
+        win_hdr = deskewed[hy1:hy2, hx1_eff:hx2]
+        res_hdr = cv2.matchTemplate(win_hdr, tmpl_hdr, cv2.TM_CCOEFF_NORMED)
+        _, mv_hdr, _, ml_hdr = cv2.minMaxLoc(res_hdr)
+        if mv_hdr < q_cfg["thresholds"]["header_min_val"]:
+            return [], [], {"status": "UNAVAILABLE", "reason": "HEADER_ANCHOR_NOT_FOUND", "score": float(mv_hdr)}
+        hdr_x = hx1_eff + ml_hdr[0]
+        hdr_y = hy1 + ml_hdr[1]
 
         # Span between bottom of header and top of grand total row
         top_line_nom = hdr_y + th_h + 10
@@ -283,7 +289,8 @@ def check_grid_consistency(
     gap_bad = check_bot_gap and (bot_gap > max_bot_gap_tol)
 
     if require_both and check_bot_gap:
-        failed = (pitch_bad and gap_bad) or (max_pitch_dev > 50.0)
+        # Enforce bot_gap unconditionally so shifted grids never pass quietly
+        failed = gap_bad or (max_pitch_dev > 50.0)
     else:
         failed = pitch_bad or gap_bad
 

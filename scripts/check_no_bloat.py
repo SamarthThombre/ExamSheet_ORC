@@ -26,11 +26,12 @@ REMOVED_PATHS = [
     "ocr_v2/templates/tmpl_gt_b.png",
     "ocr_v2/templates/tmpl_subj_b_left.png",
     "ocr_v2/templates/tmpl_subj_b_right.png",
+    "ocr_v2/formats.py",
+    "ocr_v2/assets/tmpl_crest_a.png",
 ]
 
 # Modules where color-channel masks must never appear
 COLOR_FREE_FILES = [
-    "ocr_v2/formats.py",
     "ocr_v2/normalise.py",
     "ocr_v2/fields.py",
     "ocr_v2/table.py",

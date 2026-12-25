@@ -95,9 +95,13 @@ def legacy_fix_enrollment_no(text: Any) -> Any:
     return "0801CA25" + fixed_suffix
 
 
+def _map_digit_char(c: str) -> str:
+    return DIGIT_LOOKALIKE_MAP.get(c, DIGIT_LOOKALIKE_MAP.get(c.upper(), c))
+
+
 def _norm_cohort_year(yr_raw: str) -> Optional[str]:
     """Normalizes 2-digit admission cohort year (e.g. 24, 25, 26) recovering 'L5'/'15' -> '25' for 202x decade."""
-    yr = "".join(DIGIT_LOOKALIKE_MAP.get(c, c) for c in yr_raw)
+    yr = "".join(_map_digit_char(c) for c in yr_raw)
     if not yr.isdigit() or len(yr) != 2:
         return None
     if yr[0] == "1" and yr[1] in {"3", "4", "5", "6", "7", "8", "9"}:
@@ -137,22 +141,24 @@ def fix_enrollment_no(text: Any) -> Optional[str]:
         "\u22a5": "1", "\u4e0a": "1", "\u00b1": "1", "\u571f": "1", "\u4e4b": "1", "\u300d": "1",
         "\u25cb": "0", "\u3002": "0", "\u00b0": "0", "\u2460": "0",
     }))
-    compact = re.sub(r"[^A-Za-z0-9]", "", cleaned).upper()
+    # Preserve case before DIGIT_LOOKALIKE_MAP so lowercase 'g'/'q' -> '9' is not overwritten by 'G'->'6'
+    compact = re.sub(r"[^A-Za-z0-9]", "", cleaned)
     if not compact:
         res = legacy_fix_enrollment_no(text)
         return str(res) if res else None
 
     # 1. Full 12/13-char structure anywhere in string: 0801 + <2-letter branch> + <yr> + <roll4..5>
     m_full = re.search(
-        r"([0ODQ][8B][0ODQ][1ILTIJ])([A-Z0-9]{2})([A-Z0-9]{6,7})",
+        r"([0ODQ][8B][0ODQ][1ILTIJ])([A-Za-z0-9]{2})([A-Za-z0-9]{6,7})",
         compact,
+        flags=re.IGNORECASE,
     )
     if m_full:
         branch = _norm_branch_pair(m_full.group(2))
         rest_str = m_full.group(3)
         yr = _norm_cohort_year(rest_str[:2])
         tail_raw = rest_str[2:]
-        tail_digits = "".join(DIGIT_LOOKALIKE_MAP.get(c, c) for c in tail_raw)
+        tail_digits = "".join(_map_digit_char(c) for c in tail_raw)
         if branch and yr and tail_digits.isdigit():
             if len(tail_digits) == 4:
                 return f"0801{branch}{yr}{tail_digits}"
@@ -165,11 +171,11 @@ def fix_enrollment_no(text: Any) -> Optional[str]:
                 return f"0801{branch}{yr}{cand4}"
 
     # 1b. Clipped institute prefix with preserved branch + 6 digits (e.g. '801CA241099' or 'CA241099')
-    m_branch6 = re.search(r"(?:^|801|01)([CG0O][A4R]|[A-Z]{2})([0-9OILTIZSBGQA]{6})$", compact)
+    m_branch6 = re.search(r"(?:^|801|01)([CG0O][A4R]|[A-Za-z]{2})([0-9OILTIZSBGQAgq]{6})$", compact, flags=re.IGNORECASE)
     if m_branch6:
         branch = _norm_branch_pair(m_branch6.group(1))
         yr = _norm_cohort_year(m_branch6.group(2)[:2])
-        tail4 = "".join(DIGIT_LOOKALIKE_MAP.get(c, c) for c in m_branch6.group(2)[2:])
+        tail4 = "".join(_map_digit_char(c) for c in m_branch6.group(2)[2:])
         if branch and yr and len(tail4) == 4 and tail4.isdigit():
             return f"0801{branch}{yr}{tail4}"
 
@@ -178,14 +184,14 @@ def fix_enrollment_no(text: Any) -> Optional[str]:
     ends_with_reversed_080 = bool(re.search(r"[0OQ][8B][0OQ5]$", compact, re.IGNORECASE))
 
     if not has_forward_anchor and ends_with_reversed_080 and len(compact) >= 8:
-        rev_all = list(reversed(compact))
-        mapped_rev = "".join(UPSIDE_DOWN_MAP.get(c, DIGIT_LOOKALIKE_MAP.get(c, c)) for c in rev_all)
+        rev_all = list(reversed(compact.upper()))
+        mapped_rev = "".join(UPSIDE_DOWN_MAP.get(c, _map_digit_char(c)) for c in rev_all)
         m_rev_full = re.search(r"0801[A-Z]{2}\d{6}", mapped_rev)
         if m_rev_full:
             return m_rev_full.group(0)
-        rev_serial_chars = list(reversed(compact[:4]))
+        rev_serial_chars = list(reversed(compact[:4].upper()))
         serial_digits = "".join(
-            UPSIDE_DOWN_MAP.get(c, DIGIT_LOOKALIKE_MAP.get(c, c)) for c in rev_serial_chars
+            UPSIDE_DOWN_MAP.get(c, _map_digit_char(c)) for c in rev_serial_chars
         )
         if len(serial_digits) == 4 and serial_digits.isdigit():
             return "0801CA25" + serial_digits
@@ -197,9 +203,9 @@ def fix_enrollment_no(text: Any) -> Optional[str]:
         flags=re.IGNORECASE,
     )
     if anchor_yr:
-        yr_digits = "".join(DIGIT_LOOKALIKE_MAP.get(c, c) for c in anchor_yr.group(2))
+        yr_digits = "".join(_map_digit_char(c) for c in anchor_yr.group(2))
         tail_raw = anchor_yr.group(3).strip()
-        tail_digits = "".join(DIGIT_LOOKALIKE_MAP.get(c, c) for c in tail_raw if c.isdigit() or c in DIGIT_LOOKALIKE_MAP)
+        tail_digits = "".join(_map_digit_char(c) for c in tail_raw if c.isdigit() or c in DIGIT_LOOKALIKE_MAP or c.upper() in DIGIT_LOOKALIKE_MAP)
         if yr_digits.isdigit() and len(tail_digits) >= 4:
             cand4 = tail_digits[:4]
             if cand4[0] in {"2", "3", "5"} and cand4[1] in {"0", "1"}:
@@ -759,32 +765,56 @@ class BatchedONNXReader:
                 idx_enrol = len(batch_inputs)
                 batch_inputs.append(strip_e)
 
-        idx_subj_m7_start = None
+        idx_subj_m7 = None
         idx_subj_legacy = None
         if use_m7 and subj_m7_crop is not None and subj_m7_crop.size > 0:
-            idx_subj_m7_start = len(batch_inputs)
+            idx_subj_m7 = len(batch_inputs)
             batch_inputs.append(subj_m7_crop)
-            batch_inputs.append(self.prepare_subject_strip(subj_m7_crop))
         elif subj_crop is not None and subj_crop.size > 0:
             idx_subj_legacy = len(batch_inputs)
             batch_inputs.append(self.prepare_subject_strip(subj_crop))
 
-        idx_gt_start = None
-        gt_count = 0
+        idx_gt = None
+        m7_gt_cfg = fields_cfg.get("grand_total", {}).get("m7_rules", {}) if use_m7 else {}
+        subcrop_x = int(m7_gt_cfg.get("fallback_subcrop_x_offset_px", 82))
         has_gt_sub = False
         if extract_total_marks and gt_crop is not None and gt_crop.size > 0:
-            idx_gt_start = len(batch_inputs)
+            idx_gt = len(batch_inputs)
             batch_inputs.append(gt_crop)
-            gt_count = 1
             if use_m7:
-                m7_cfg = fields_cfg.get("grand_total", {}).get("m7_rules", {})
-                subcrop_x = int(m7_cfg.get("fallback_subcrop_x_offset_px", 82))
                 has_gt_sub = (not gt_clipped) and (gt_crop.shape[1] > (subcrop_x + 73))
-                if has_gt_sub:
-                    batch_inputs.append(gt_crop[:, subcrop_x:])
-                    gt_count = 2
 
         preds = list(self.model.predict(batch_inputs)) if batch_inputs else []
+
+        # Queue lazy fallback crops only when Pass-1 reads fail or need recovery
+        lazy_inputs: List[np.ndarray] = []
+        lazy_subj_idx = None
+        if idx_subj_m7 is not None:
+            raw_s1 = str(preds[idx_subj_m7].get("rec_text", "")).strip()
+            _, v_s1 = parse_subject_code_shape_grammar(raw_s1, cfg=format_config)
+            first_tok1 = raw_s1.split("/", 1)[0] if "/" in raw_s1 else ""
+            _, v_first1 = (
+                parse_subject_code_shape_grammar(first_tok1, cfg=format_config)
+                if first_tok1
+                else (None, True)
+            )
+            if (not v_s1) or ("/" in raw_s1 and not v_first1):
+                lazy_subj_idx = len(lazy_inputs)
+                lazy_inputs.append(self.prepare_subject_strip(subj_m7_crop))
+
+        lazy_gt_idx = None
+        tm_res_p1 = None
+        if extract_total_marks and idx_gt is not None and use_m7:
+            tm_res_p1 = self._decode_total_m7_preds([preds[idx_gt]], False, is_clipped=gt_clipped)
+            if has_gt_sub and (
+                tm_res_p1["value"] is None
+                or tm_res_p1["value"] < 10
+                or "LHS_RHS_DIFF_RECOVERED" in tm_res_p1.get("flags", [])
+            ):
+                lazy_gt_idx = len(lazy_inputs)
+                lazy_inputs.append(gt_crop[:, subcrop_x:])
+
+        lazy_preds = list(self.model.predict(lazy_inputs)) if lazy_inputs else []
 
         enrol_res = None
         enrol_reasons: List[str] = []
@@ -794,9 +824,12 @@ class BatchedONNXReader:
         subj_m7_res = None
         subj_res = None
         subj_reasons: List[str] = []
-        if idx_subj_m7_start is not None:
+        if idx_subj_m7 is not None:
+            subj_pair = [preds[idx_subj_m7]]
+            if lazy_subj_idx is not None:
+                subj_pair.append(lazy_preds[lazy_subj_idx])
             subj_m7_res = self._decode_subject_m7_preds(
-                preds[idx_subj_m7_start:idx_subj_m7_start + 2],
+                subj_pair,
                 declared_code=declared_code,
                 cfg=format_config,
             )
@@ -816,20 +849,23 @@ class BatchedONNXReader:
 
         tm_res = None
         if extract_total_marks:
-            if idx_gt_start is None:
+            if idx_gt is None:
                 tm_res = (
                     self._decode_total_m7_preds([], False, is_clipped=gt_clipped)
                     if use_m7
                     else {"value": None, "raw_text": "", "confidence": 0.0, "flags": ["EMPTY_CROP", "needs_review"]}
                 )
             elif use_m7:
-                tm_res = self._decode_total_m7_preds(
-                    preds[idx_gt_start:idx_gt_start + gt_count],
-                    has_gt_sub,
-                    is_clipped=gt_clipped,
-                )
+                if lazy_gt_idx is not None:
+                    tm_res = self._decode_total_m7_preds(
+                        [preds[idx_gt], lazy_preds[lazy_gt_idx]],
+                        True,
+                        is_clipped=gt_clipped,
+                    )
+                else:
+                    tm_res = tm_res_p1
             else:
-                gt_p = preds[idx_gt_start]
+                gt_p = preds[idx_gt]
                 raw_tm = str(gt_p.get("rec_text", ""))
                 conf_tm = float(gt_p.get("rec_score", 0.0))
                 val_tm, fl_tm = parse_total_marks(raw_tm, conf_tm)
@@ -950,6 +986,8 @@ def parse_total_marks(raw_text: str, score: float) -> Tuple[Optional[int], List[
 RHS_LOOKALIKE_MAP = str.maketrans({
     "O": "0", "o": "0",
     "S": "5", "s": "5",
+    "Y": "4", "y": "4",
+    "u": "4",
 })
 
 
@@ -957,6 +995,7 @@ def _eval_lhs_expr(lhs_str: str) -> Optional[float]:
     if any(ch in lhs_str for ch in ("%", "#")):
         return None
     lhs_clean = lhs_str.translate(RHS_LOOKALIKE_MAP)
+    lhs_clean = re.sub(r"^(\d{1,2})\s*[-]\s*(5)\b", r"\1.\2", lhs_clean)
     if "+" in lhs_clean:
         m_parts = re.findall(r"\d{1,2}(?:\.5)?", lhs_clean)
         if len(m_parts) >= 2:
@@ -974,14 +1013,20 @@ def is_digit_like_total(s: str) -> bool:
         return False
     # Allow trailing alpha stamp immediately after parenthesized 2-char total (e.g. '85-49(54)AP' or '5-44( 5 4)AP')
     s_word_check = re.sub(r"\(\s*[0-9OoSs]\s*[0-9OoSs]\s*\)[A-Za-z]*$", "", s)
+    s_word_check = re.sub(r"[^\x00-\x7F]+$", "", s_word_check).strip()
     if re.search(r"\b[A-Za-z]{2,}\b", s_word_check):
-        return False
-    allowed = set("0123456789OoSs+=.:()- /\\")
-    non_ws = [c for c in s if not c.isspace()]
+        if not ("=" in s_word_check or ":" in s_word_check):
+            return False
+        s_eq_mapped = s_word_check.translate(RHS_LOOKALIKE_MAP)
+        if re.search(r"\b[A-Za-z]{2,}\b", s_eq_mapped):
+            return False
+    s_eval = s_word_check.translate(RHS_LOOKALIKE_MAP) if ("=" in s_word_check or ":" in s_word_check) else s
+    allowed = set("0123456789OoSsYyu+=.:()- /\\") if ("=" in s_word_check or ":" in s_word_check) else set("0123456789OoSs+=.:()- /\\")
+    non_ws = [c for c in s_word_check if not c.isspace()]
     if not non_ws:
         return False
     valid_count = sum(1 for c in non_ws if c in allowed)
-    has_digit = any(c.isdigit() for c in non_ws)
+    has_digit = any(c.isdigit() for c in s_eval)
     return has_digit and ((valid_count / len(non_ws)) >= 0.5)
 
 
@@ -1029,8 +1074,20 @@ def parse_grand_total_m7(
             "rescan_recommended": False,
         }
 
+    s_clean = re.sub(r"[^\x00-\x7F]+$", "", s).strip()
+    m_single_alpha = re.fullmatch(r"\s*\d\s*([A-Za-z]+)\s*", s_clean) if "=" not in s_clean else None
+    if m_single_alpha and re.sub(r"[OoSs]", "", m_single_alpha.group(1)):
+        return {
+            "value": None,
+            "suggestion": None,
+            "raw_text": raw_text,
+            "confidence": round(float(conf), 4),
+            "flags": ["NON_NUMERIC", "UNMAPPED_ALPHA", "needs_review"],
+            "rescan_recommended": False,
+        }
+
     # Reject single-stroke vertical border noise (e.g. '|' -> '1' at ultra-low confidence on blank boxes)
-    if float(conf) < 0.35 and len(re.sub(r"\s+", "", s)) == 1:
+    if float(conf) < 0.35 and len(re.sub(r"\s+", "", s_clean)) == 1:
         return {
             "value": None,
             "suggestion": None,
@@ -1040,8 +1097,10 @@ def parse_grand_total_m7(
             "rescan_recommended": False,
         }
 
-    s_norm = s.replace(",", ".")
-    if not re.search(r"\d", s_norm):
+    s_norm = s_clean.replace(",", ".")
+    has_eq_sep = ("=" in s_norm) or (":" in s_norm)
+    s_digit_check = s_norm.translate(RHS_LOOKALIKE_MAP) if has_eq_sep else s_norm
+    if not re.search(r"\d", s_digit_check):
         return {
             "value": None,
             "suggestion": None,
@@ -1050,6 +1109,14 @@ def parse_grand_total_m7(
             "flags": ["NO_DIGIT_FOUND", "needs_review"],
             "rescan_recommended": False,
         }
+
+    def _fix_concat_half(m):
+        lhs_f = float(m.group(1))
+        rhs_i = int(m.group(2))
+        if rhs_i >= 10 and rhs_i == int(math.floor(lhs_f + 0.5)):
+            return f"{m.group(1)}={m.group(2)}"
+        return m.group(0)
+
     def _fix_half_rounded_sep(m):
         lhs_f = float(m.group(1))
         rhs_i = int(m.group(2))
@@ -1057,7 +1124,8 @@ def parse_grand_total_m7(
             return f"{m.group(1)}={m.group(2)}"
         return m.group(0)
 
-    s_norm = re.sub(r"(\d{1,2}\.5)[127zZ\-/|](\d{1,2})\b", _fix_half_rounded_sep, s_norm)
+    s_norm = re.sub(r"(\d{1,2}\.5)(\d{2})\b", _fix_concat_half, s_norm)
+    s_norm = re.sub(r"(\d{1,2}\.5)[1267zZ\-/|](\d{1,2})\b", _fix_half_rounded_sep, s_norm)
     s_norm = re.sub(r"(\d{1,2}):5\s*=", r"\1.5=", s_norm)
     s_norm = s_norm.replace(":", "=")
 
@@ -1084,11 +1152,13 @@ def parse_grand_total_m7(
         if m_rhs:
             try:
                 r_val = float(m_rhs[-1])
-                # Check for stray leading digit when r_val > max_total (e.g. '128' with LHS 27.5 -> '28')
+                # Check suffix and prefix digits when r_val > max_total (e.g. '128' or '434318' -> '28'/'43')
                 if r_val > max_total and len(m_rhs[-1]) >= 3:
-                    tail_val = float(m_rhs[-1][-2:])
-                    if 0.0 < tail_val <= max_total and lhs_val is not None and abs(tail_val - lhs_val) <= 2.0:
-                        r_val = tail_val
+                    for cand_s in (m_rhs[-1][-2:], m_rhs[-1][:2]):
+                        cand_v = float(cand_s)
+                        if 0.0 < cand_v <= max_total and lhs_val is not None and abs(cand_v - lhs_val) <= 2.0:
+                            r_val = cand_v
+                            break
                 if r_val <= 0.0:
                     return {
                         "value": None,
@@ -1291,30 +1361,41 @@ def parse_subject_code_shape_grammar(
     shape_pat = str(sc_cfg.get("shape_pattern", rf"([A-Z0-9]{{2}})([A-Z0-9]{{{n_digits}}})"))
     digit_pat = rf"^\d{{{n_digits}}}$"
 
-    # Handle slash/comma-separated subject codes (e.g. 'CT20005/CT20004') leftmost-first
-    tokens = [t for t in re.split(r"[/,|;]+", s_raw) if t.strip()]
-    if not tokens:
-        tokens = [s_raw]
+    def _match_clean_subject_code(clean: str, raw_tok: str = "", prefer_rtl: bool = False) -> Tuple[Optional[str], bool]:
+        if (
+            not clean
+            or re.match(r"^[A-Z0-9]{2}[0-9OoSs]{4}T$", clean)
+            or re.search(r"CT[0-9OoSs]{4}T$", clean)
+            or re.match(r"^[EL]?CT\d{4}T?$", clean)
+        ):
+            return None, False
 
-    # Strip trailing Subject/Code label noise only if it doesn't swallow the code itself
-    for tok in tokens:
-        clean = re.sub(r"[^A-Za-z0-9]", "", tok).upper()
         # 1. Exact 'CT' prefix + 5 lookalike digits FIRST (prevents '01...' inside '1018CT...' matching [CGO0][TI1L7])
-        m_exact_ct = re.search(rf"CT([A-Z0-9]{{{n_digits}}})", clean)
-        if m_exact_ct:
-            tail_digits = m_exact_ct.group(1).translate(SUBJ_DIGIT_MAP)
-            if re.match(digit_pat, tail_digits):
-                return default_prefix + tail_digits, True
+        m_exact_all = re.findall(rf"CT([A-Z0-9]{{{n_digits}}})", clean)
+        if m_exact_all:
+            candidates = list(reversed(m_exact_all)) if (prefer_rtl and len(m_exact_all) >= 2) else m_exact_all
+            for cand_tail in candidates:
+                tail_digits = cand_tail.translate(SUBJ_DIGIT_MAP)
+                if re.match(digit_pat, tail_digits):
+                    return default_prefix + tail_digits, True
 
-        # 2. Fuzzy lookalike 'CT' prefix
-        m_ct = re.search(rf"[CGO0\(][TI1L7]([A-Z0-9]{{{n_digits}}})", clean)
+        # 2. Paren-T prefix e.g. '(T20002' before punctuation stripping removes '('
+        if raw_tok:
+            m_paren_t = re.search(rf"\([TI1L7]([A-Z0-9]{{{n_digits}}})", re.sub(r"\s+", "", raw_tok).upper())
+            if m_paren_t:
+                tail_digits = m_paren_t.group(1).translate(SUBJ_DIGIT_MAP)
+                if re.match(digit_pat, tail_digits):
+                    return default_prefix + tail_digits, True
+
+        # 3. Fuzzy lookalike 'CT' prefix
+        m_ct = re.search(rf"[CGO0][TI1L7]([A-Z0-9]{{{n_digits}}})", clean)
         if m_ct:
             tail_digits = m_ct.group(1).translate(SUBJ_DIGIT_MAP)
             if re.match(digit_pat, tail_digits):
                 return default_prefix + tail_digits, True
 
         if len(clean) < n_digits + 2:
-            continue
+            return None, False
 
         # General 2-alpha department prefix + 5-digit tail (require >=4 true digits so prose never fakes a code)
         m_gen = re.search(shape_pat, clean)
@@ -1336,6 +1417,27 @@ def parse_subject_code_shape_grammar(
             tail_digits = clean[2:2 + n_digits].translate(SUBJ_DIGIT_MAP)
             if re.match(digit_pat, tail_digits):
                 return clean[:2] + tail_digits, True
+
+        return None, False
+
+    # Handle slash/comma-separated subject codes (e.g. 'CT20005/CT20004') leftmost-first
+    has_slash_sep = bool(re.search(r"[/,|;]", s_raw))
+    if has_slash_sep:
+        tokens = [t for t in re.split(r"[/,|;]+", s_raw) if t.strip()]
+    else:
+        ws_tokens = [re.sub(r"[^A-Za-z0-9]", "", st).upper() for st in s_raw.split()]
+        ws_tokens = [st for st in ws_tokens if st]
+        # When space-separated double writes exist (e.g. 'CT20302 CT20002T'), check right-to-left
+        if sum(1 for st in ws_tokens if len(st) >= (n_digits + 2)) >= 2:
+            tokens = list(reversed(ws_tokens))
+        else:
+            tokens = [s_raw]
+
+    for tok in tokens:
+        clean = re.sub(r"[^A-Za-z0-9]", "", tok).upper()
+        matched_code, ok = _match_clean_subject_code(clean, tok, prefer_rtl=not has_slash_sep)
+        if ok:
+            return matched_code, True
 
     return None, False
 

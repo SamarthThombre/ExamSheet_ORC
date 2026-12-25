@@ -465,3 +465,135 @@ def test_m7c_format_auto_detect_check():
     assert res_rot["detected_format"] == "UNKNOWN"
     assert res_rot.get("q_marks") is None
 
+
+def test_v282_subject_code_and_grid_regressions():
+    from ocr_v2.table import check_grid_consistency
+
+    # 1. Explicit 4-digit theory shorthand must be rejected, never turned into 'CT20021'
+    assert parse_subject_code_shape_grammar("CT2002T") == (None, False)
+    assert parse_subject_code_shape_grammar("CT2002T.") == (None, False)
+    assert parse_subject_code_shape_grammar("lCT2002T") == (None, False)
+    assert parse_subject_code_shape_grammar("eCT2002") == (None, False)
+    assert parse_subject_code_shape_grammar("CTOOOOっT") == (None, False)
+    assert parse_subject_code_shape_grammar("CT20002T") == ("CT20002", True)
+    assert parse_subject_code_shape_grammar("CT20302CT20002T") == ("CT20002", True)
+    assert parse_subject_code_shape_grammar("(T20002") == ("CT20002", True)
+
+    # 2. Space-separated crossed-out + uncrossed subject codes prefer rightmost valid token
+    assert parse_subject_code_shape_grammar("CT20302 CT20002T") == ("CT20002", True)
+    # While slash-separated keeps leftmost primary token (CT20005/CT20004)
+    assert parse_subject_code_shape_grammar("CT20005/CT20004") == ("CT20005", True)
+
+    # 3. Bottom-gap failure (> 40 px) triggers POOR_GRID_ALIGNMENT even when pitch deviation is small
+    cfg = {"enabled": True, "max_pitch_dev_px": 35.0, "expected_bottom_offset_px": 0.0, "max_bottom_gap_px": 40.0, "require_both": True, "check_bottom_gap": True}
+    shifted_ql = [1260, 1348, 1436, 1524, 1612, 1700]
+    ok_gap, reason_gap, _ = check_grid_consistency(shifted_ql, 1795, cfg)
+    assert ok_gap is False
+    assert reason_gap == "POOR_GRID_ALIGNMENT"
+
+
+def test_v282_qcell_and_grand_total_parser_regressions():
+    from ocr_v2.cell_reader import parse_question_cell_m7
+    from ocr_v2.reader import parse_grand_total_m7
+
+    # Q-cell parser fixes
+    for blank_dash in ("—", "–", "一"):
+        v_b, _, f_b, _ = parse_question_cell_m7(blank_dash)
+        assert v_b is None and "EMPTY_CELL" in f_b and "needs_review" not in f_b
+
+    for raw_t, exp_v in [("10.5—", 10.5), ("—12.5", 12.5), ("10。", 10.5), ("OG", 6.0), ("1105", 11.5), ("1005", 10.5)]:
+        v_q, _, f_q, _ = parse_question_cell_m7(raw_t)
+        assert v_q == exp_v, f"Failed for {raw_t!r}: got {v_q}, flags={f_q}"
+        assert "UNCERTAIN_READ" not in f_q
+
+    # Grand total parser fixes
+    for bad_gt in ("5g", "4g", "5y"):
+        res_bad = parse_grand_total_m7(bad_gt, conf=0.90)
+        assert res_bad["value"] is None and "UNMAPPED_ALPHA" in res_bad["flags"]
+
+    for raw_gt, exp_gt in [
+        ("4s", 45),
+        ("27.528", 28),
+        ("27.5628", 28),
+        ("42.5=434318", 43),
+        ("SY-S =SS", 55),
+        ("39.5 = uO", 40),
+        ("48.5=y9", 49),
+        ("47.5 = 48春", 48),
+    ]:
+        res_ok = parse_grand_total_m7(raw_gt, conf=0.90)
+        assert res_ok["value"] == exp_gt, f"Failed for {raw_gt!r}: {res_ok}"
+
+    # Visual stacked-fraction width/bar guard: wide horizontal circle arc below '10' must NOT chop '0'
+    wide_arc_crop = np.full((76, 235, 3), 240, dtype=np.uint8)
+    cv2.putText(wide_arc_crop, "10", (55, 42), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (20, 20, 20), 2)
+    cv2.ellipse(wide_arc_crop, (104, 78), (48, 22), 0, 195, 345, (20, 20, 20), 3)
+    det_wide, _ = detect_visual_stacked_fraction(wide_arc_crop)
+    assert det_wide is False
+
+
+def test_v282_slim_header_batch_lazy_fallback():
+    from unittest.mock import MagicMock
+    from ocr_v2.reader import BatchedONNXReader
+
+    reader = BatchedONNXReader.__new__(BatchedONNXReader)
+    calls = []
+
+    def fake_predict(imgs):
+        calls.append(len(imgs))
+        if len(imgs) == 3:
+            return [
+                {"rec_text": "0801CA241099", "rec_score": 0.99},
+                {"rec_text": "CT20005", "rec_score": 0.98},
+                {"rec_text": "27.5=28", "rec_score": 0.97},
+            ]
+        return []
+
+    reader.model = MagicMock()
+    reader.model.predict.side_effect = fake_predict
+    reader.prepare_enrolment_strip = MagicMock(return_value=(np.zeros((32, 320, 3), dtype=np.uint8), 1.0))
+    reader.prepare_subject_strip = MagicMock(return_value=np.zeros((32, 320, 3), dtype=np.uint8))
+
+    res = reader.read_header_batch(
+        enrol_crop=np.zeros((60, 500, 3), dtype=np.uint8),
+        format_config={"fields": {"enrollment_no": {"pattern": r"^0801[A-Z]{2}\d{6}$"}}},
+        subj_m7_crop=np.zeros((60, 400, 3), dtype=np.uint8),
+        gt_crop=np.zeros((60, 300, 3), dtype=np.uint8),
+        extract_total_marks=True,
+        use_m7=True,
+    )
+    assert calls == [3], f"Clean pass must run 1 slim batch of 3 crops, got {calls}"
+    assert res["subject_m7"]["value"] == "CT20005"
+    assert res["total_marks"]["value"] == 28
+
+    # Combined lazy fallback triggers once ([3, 2]) when Pass-1 fails both fields
+    calls_fb = []
+
+    def fake_predict_fb(imgs):
+        calls_fb.append(len(imgs))
+        if len(imgs) == 3:
+            return [
+                {"rec_text": "0801CA241099", "rec_score": 0.99},
+                {"rec_text": "NOPE", "rec_score": 0.30},
+                {"rec_text": "4", "rec_score": 0.40},
+            ]
+        return [
+            {"rec_text": "CT20005", "rec_score": 0.96},
+            {"rec_text": "44.5=45", "rec_score": 0.95},
+        ]
+
+    reader.model.predict.side_effect = fake_predict_fb
+    res_fb = reader.read_header_batch(
+        enrol_crop=np.zeros((60, 500, 3), dtype=np.uint8),
+        format_config={"fields": {"enrollment_no": {"pattern": r"^0801[A-Z]{2}\d{6}$"}}},
+        subj_m7_crop=np.zeros((60, 400, 3), dtype=np.uint8),
+        gt_crop=np.zeros((60, 300, 3), dtype=np.uint8),
+        extract_total_marks=True,
+        use_m7=True,
+    )
+    assert calls_fb == [3, 2]
+    assert res_fb["subject_m7"]["value"] == "CT20005"
+    assert res_fb["total_marks"]["value"] == 45
+
+
+

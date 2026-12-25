@@ -254,6 +254,36 @@ def _get_subj_template(name: str) -> Optional[np.ndarray]:
     return _SUBJ_TEMPLATES[name]
 
 
+def _match_template_rotated(
+    roi: np.ndarray,
+    tmpl: np.ndarray,
+    rotations: Tuple[float, ...] = (0.0, -3.5, 3.5),
+    fast_thresh: float = 0.42,
+) -> Tuple[float, Tuple[int, int], float]:
+    """Tries 0-deg match first and short-circuits at `fast_thresh` before angle sweeps."""
+    th, tw = tmpl.shape[:2]
+    if roi.shape[0] < th or roi.shape[1] < tw:
+        return -1.0, (0, 0), 0.0
+    best_val = -1.0
+    best_loc = (0, 0)
+    best_rot = 0.0
+    for rot_t in rotations:
+        if rot_t == 0.0:
+            rtmpl = tmpl
+        else:
+            Mt = cv2.getRotationMatrix2D((tw / 2.0, th / 2.0), rot_t, 1.0)
+            rtmpl = cv2.warpAffine(tmpl, Mt, (tw, th), borderMode=cv2.BORDER_REPLICATE)
+        res = cv2.matchTemplate(roi, rtmpl, cv2.TM_CCOEFF_NORMED)
+        _, mv, _, ml = cv2.minMaxLoc(res)
+        if mv > best_val:
+            best_val = mv
+            best_loc = ml
+            best_rot = rot_t
+        if rot_t == 0.0 and mv >= fast_thresh:
+            break
+    return float(best_val), best_loc, float(best_rot)
+
+
 def extract_total_crop_m7(
     c_can: np.ndarray,
     format_id: str,
@@ -280,37 +310,23 @@ def extract_total_crop_m7(
             sx1, sx2 = int(w * sw[2]), int(w * sw[3])
             roi = gray[sy1:sy2, sx1:sx2]
             th, tw = t_a.shape[:2]
-            if roi.shape[0] >= th and roi.shape[1] >= tw:
-                best_val = -1.0
-                best_loc = (0, 0)
-                best_rot = 0.0
-                for rot_t in [-3.5, -2.0, 0.0, 2.0, 3.5]:
-                    if rot_t == 0.0:
-                        rtmpl = t_a
-                    else:
-                        Mt = cv2.getRotationMatrix2D((tw / 2.0, th / 2.0), rot_t, 1.0)
-                        rtmpl = cv2.warpAffine(t_a, Mt, (tw, th), borderMode=cv2.BORDER_REPLICATE)
-                    res = cv2.matchTemplate(roi, rtmpl, cv2.TM_CCOEFF_NORMED)
-                    _, mv, _, ml = cv2.minMaxLoc(res)
-                    if mv > best_val:
-                        best_val = mv
-                        best_loc = ml
-                        best_rot = rot_t
-
-                if best_val > float(m7_cfg.get("min_match_score", 0.30)):
-                    ax = sx1 + best_loc[0]
-                    ay = sy1 + best_loc[1]
-                    cx1 = ax + tw + int(m7_cfg.get("x1_offset_px", 2))
-                    cx2 = min(w, int(0.995 * w))
-                    cy1 = max(0, ay + int(m7_cfg.get("y1_offset_px", -6)))
-                    cy2 = min(h, ay + th + int(m7_cfg.get("y2_offset_px", 12)))
-                    crop = c_can[cy1:cy2, cx1:cx2].copy()
-                    if abs(best_rot) > 0.5 and crop.size > 0:
-                        ch, cw = crop.shape[:2]
-                        Mc = cv2.getRotationMatrix2D((cw / 2.0, ch / 2.0), -best_rot, 1.0)
-                        crop = cv2.warpAffine(crop, Mc, (cw, ch), borderMode=cv2.BORDER_REPLICATE)
-                    return crop, float(best_val), (cx1, cy1, cx2, cy2)
-                return None, float(best_val), (0, 0, 0, 0)
+            best_val, best_loc, best_rot = _match_template_rotated(
+                roi, t_a, rotations=(0.0, -2.0, 2.0, -3.5, 3.5), fast_thresh=0.42
+            )
+            if best_val > float(m7_cfg.get("min_match_score", 0.30)):
+                ax = sx1 + best_loc[0]
+                ay = sy1 + best_loc[1]
+                cx1 = ax + tw + int(m7_cfg.get("x1_offset_px", 2))
+                cx2 = min(w, int(0.995 * w))
+                cy1 = max(0, ay + int(m7_cfg.get("y1_offset_px", -6)))
+                cy2 = min(h, ay + th + int(m7_cfg.get("y2_offset_px", 12)))
+                crop = c_can[cy1:cy2, cx1:cx2].copy()
+                if abs(best_rot) > 0.5 and crop.size > 0:
+                    ch, cw = crop.shape[:2]
+                    Mc = cv2.getRotationMatrix2D((cw / 2.0, ch / 2.0), -best_rot, 1.0)
+                    crop = cv2.warpAffine(crop, Mc, (cw, ch), borderMode=cv2.BORDER_REPLICATE)
+                return crop, float(best_val), (cx1, cy1, cx2, cy2)
+            return None, float(best_val), (0, 0, 0, 0)
 
     return None, 0.0, (0, 0, 0, 0)
 
@@ -372,32 +388,30 @@ def crop_subject_code_single_line(
     gray = cv2.cvtColor(c_can, cv2.COLOR_BGR2GRAY) if c_can.ndim == 3 else c_can
 
     tmpl_a = _get_subj_template("tmpl_subj_a")
-    sx1, sy1, sx2, sy2 = int(0.165 * w), int(0.280 * h), int(0.495 * w), int(0.330 * h)
+    comb_cy = float(comb_box[0][1]) if (comb_box is not None and len(comb_box) > 0) else None
+    if comb_cy is not None:
+        sx1, sy1 = int(0.130 * w), max(0, int(comb_cy - 70))
+        sx2, sy2 = int(0.538 * w), min(h, int(comb_cy + 26))
+    else:
+        sx1, sy1, sx2, sy2 = int(0.130 * w), int(0.280 * h), int(0.538 * w), int(0.350 * h)
+
     if tmpl_a is not None:
-        ry1, ry2 = int(0.18 * h), int(0.44 * h)
-        rx1, rx2 = int(0.02 * w), int(0.28 * w)
+        if comb_cy is not None:
+            ry1, ry2 = max(0, int(comb_cy - 115)), min(h, int(comb_cy + 30))
+        else:
+            ry1, ry2 = int(0.18 * h), int(0.44 * h)
+        rx1, rx2 = int(0.02 * w), int(0.22 * w)
         roi = gray[ry1:ry2, rx1:rx2]
         th, tw = tmpl_a.shape[:2]
-        if roi.shape[0] >= th and roi.shape[1] >= tw:
-            best_mv = -1.0
-            best_ml = (0, 0)
-            for rot_t in (0.0, -4.0, 4.0):
-                if rot_t == 0.0:
-                    rtmpl = tmpl_a
-                else:
-                    Mt = cv2.getRotationMatrix2D((tw / 2.0, th / 2.0), rot_t, 1.0)
-                    rtmpl = cv2.warpAffine(tmpl_a, Mt, (tw, th), borderMode=cv2.BORDER_REPLICATE)
-                res = cv2.matchTemplate(roi, rtmpl, cv2.TM_CCOEFF_NORMED)
-                _, mv, _, ml = cv2.minMaxLoc(res)
-                if mv > best_mv:
-                    best_mv = mv
-                    best_ml = ml
-            if best_mv > 0.31:
-                ax, ay = rx1 + best_ml[0], ry1 + best_ml[1]
-                sx1 = max(0, ax + tw - 4)
-                sx2 = min(int(0.54 * w), ax + tw + 450)
-                sy1 = max(0, ay - 22)
-                sy2 = min(h, ay + th + 14)
+        best_mv, best_ml, _ = _match_template_rotated(
+            roi, tmpl_a, rotations=(0.0, -4.0, 4.0), fast_thresh=0.42
+        )
+        if best_mv >= 0.35:
+            ax, ay = rx1 + best_ml[0], ry1 + best_ml[1]
+            sx1 = max(int(0.130 * w), ax + tw - 10)
+            sx2 = min(int(0.538 * w), ax + tw + 620)
+            sy1 = max(0, ay - 14)
+            sy2 = min(h, ay + th + 12)
     crop_a = c_can[sy1:sy2, sx1:sx2].copy()
     crop_a = apply_crop_remedy(crop_a, pad_pct=0.04, remove_border=True)
     return crop_a, (sx1, sy1, sx2, sy2), None, None

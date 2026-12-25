@@ -4,7 +4,6 @@ Milestone 2 package.
 """
 
 from .normalise import PageNormaliser, AlignmentResult, TransformMatrix
-from .formats import FormatDetector, FormatIdentificationResult
 from .fields import FieldCropper, FieldCropResult, extract_total_crop_tmpl
 from .reader import BatchedONNXReader, PageRecognitionResult, FieldRecognitionResult, parse_total_marks
 from .batch import BatchSubjectCodeConsensus, BatchVoteResult
@@ -16,8 +15,6 @@ __all__ = [
     "PageNormaliser",
     "AlignmentResult",
     "TransformMatrix",
-    "FormatDetector",
-    "FormatIdentificationResult",
     "FieldCropper",
     "FieldCropResult",
     "extract_total_crop_tmpl",

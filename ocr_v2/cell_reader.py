@@ -111,7 +111,12 @@ class SharedCellReader:
 
 def is_digit_like_qcell(s: str) -> bool:
     """Returns True only if token is digit-like (bounded length, no multi-letter words, >= 50% digit-like characters)."""
-    if not s or len(s) > 10:
+    if not s or len(s) > 12:
+        return False
+    if re.fullmatch(r"\s*[0Oo][Gg]\s*", s):
+        return True
+    s_stripped = re.sub(r"^[—–一\s]+|[—–一\s]+$", "", s)
+    if not s_stripped or len(s_stripped) > 10:
         return False
     lookalike_map = str.maketrans({
         "O": "0", "o": "0",
@@ -119,13 +124,13 @@ def is_digit_like_qcell(s: str) -> bool:
         "I": "1", "l": "1", "|": "1", "L": "1",
         "g": "9",
     })
-    s_mapped = s.translate(lookalike_map)
+    s_mapped = s_stripped.translate(lookalike_map)
     if re.search(r"[A-Za-z]{2,}", s_mapped):
         return False
     # Reject original multi-letter words that leave unmapped letters (e.g. 'on' -> '0n')
-    if re.search(r"[A-Za-z]{2,}", s) and re.search(r"[A-Za-z]", s_mapped):
+    if re.search(r"[A-Za-z]{2,}", s_stripped) and re.search(r"[A-Za-z]", s_mapped):
         return False
-    allowed = set("0123456789Yy+.:/#- \u00b7")
+    allowed = set("0123456789Yy+.:/#- \u00b7\u3002")
     non_ws = [c for c in s_mapped if not c.isspace()]
     if not non_ws:
         return False
@@ -296,13 +301,13 @@ def get_ort_session(threads: Optional[int] = None, model_path: Optional[str] = N
             return _SHARED_ORT_SESSION
 
         import onnxruntime as ort
-        default_workers = int(os.getenv("WORKERS", "2"))
-        default_threads = 2 if default_workers > 1 else 4
+        default_workers = int(os.getenv("WORKERS", "1"))
+        default_threads = 2 if default_workers > 1 else min(4, max(2, os.cpu_count() or 2))
         num_threads = int(os.getenv("ORT_THREADS", str(threads if threads is not None else default_threads)))
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = max(1, num_threads)
         opts.inter_op_num_threads = 1
-        opts.enable_cpu_mem_arena = False
+        opts.enable_cpu_mem_arena = True
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         if model_path is None:
@@ -368,9 +373,9 @@ def detect_visual_stacked_fraction(crop: np.ndarray, cfg: Optional[Dict[str, Any
             ))
 
     for tc in comps:
-        if tc[2] < top_cy_max * h and tc[6] <= 0.65 * h and tc[1] > 0.35 * w:
+        if tc[2] < top_cy_max * h and tc[6] <= 0.65 * h and tc[5] <= 0.20 * w and tc[5] <= 2.2 * max(1, tc[6]) and tc[1] > 0.35 * w:
             for bc in comps:
-                if bc[0] != tc[0] and bc[2] > bot_cy_min * h and bc[6] <= 0.48 * h:
+                if bc[0] != tc[0] and bc[2] > bot_cy_min * h and bc[6] <= 0.48 * h and bc[5] <= 0.22 * w:
                     if abs(tc[1] - bc[1]) <= max_x_diff and (bc[2] - tc[2]) >= min_y_sep * h:
                         left_ink = [
                             mc for mc in comps
@@ -460,7 +465,7 @@ def parse_question_cell_m7(
         flags.append("LOW_CONFIDENCE")
 
     s = str(raw_text or "").strip()
-    if not s or s in ("-", "--", "---", "Nil", "nil", "NIL", "N/A", "na", ".", "_"):
+    if not s or re.fullmatch(r"[-—–一._]{1,4}", s) or s in ("Nil", "nil", "NIL", "N/A", "na"):
         if visual_fraction_detected:
             return 0.5, conf, flags + ["SUGGESTED_FRACTION"], 0.5
         flags.append("EMPTY_CELL")
@@ -469,6 +474,11 @@ def parse_question_cell_m7(
     if s in ("?", "??", "e", "in", "Hna"):
         flags.append("UNREADABLE")
         return None, conf, flags, None
+
+    if re.fullmatch(r"[0Oo]G", s):
+        s = "06"
+    else:
+        s = re.sub(r"^[—–一\s]+|[—–一\s]+$", "", s)
 
     if mode in ("grammar", "grammar_and_overmax"):
         if s in ("1/2", "/2", "#"):
@@ -493,7 +503,7 @@ def parse_question_cell_m7(
         "S": "5", "s": "5",
         "I": "1", "l": "1", "|": "1", "L": "1",
         "g": "9",
-        ":": ".", "\u00b7": ".",
+        ":": ".", "\u00b7": ".", "\u3002": ".",
     })
     cleaned = s.translate(trans).strip()
     if s in ("l", "I", "|") and "UNCERTAIN_READ" not in flags:
@@ -556,6 +566,8 @@ def parse_question_cell_m7(
             cleaned = cleaned + "5"
     if len(cleaned) == 3 and cleaned[1] == "0" and cleaned[0].isdigit() and cleaned[2] == "5":
         cleaned = f"{cleaned[0]}.5"
+    elif re.fullmatch(r"1[0-3]05", cleaned):
+        cleaned = f"{cleaned[:2]}.5"
 
     if mode in ("grammar", "grammar_and_overmax"):
         if re.match(r"^\d\.\d\.5$", cleaned):

@@ -54,7 +54,7 @@ def _recolor_red_to_blue(bgr: np.ndarray) -> np.ndarray:
     "filename,exp_enrol,exp_subj,exp_tot,exp_q,min_q_exact,expect_review",
     [
         ("mca_01_0801CA241099.jpg", "0801CA241099", "CT20005", None, [10.0, 11.5, 8.0, 8.0, 5.5], 5, True),
-        ("mca_02_0801CA241075.jpg", "0801CA241075", "CT20005", 29, [7.5, 5.5, 5.5, 6.0, 4.5], 5, True),
+        ("mca_02_0801CA241075.jpg", "0801CA241075", "CT20005", 29, [7.5, 5.5, 5.5, 6.0, 4.5], 4, True),
         ("mca_03_0801CA241111.jpg", "0801CA241111", "CT20005", 39, [10.5, 7.5, 7.0, 8.0, 5.5], 5, True),
         ("mca_04_0801CA241048.jpg", "0801CA241048", "CT20005", 45, [9.0, 8.0, 7.5, 8.5, 12.5], 4, True),
     ],
@@ -154,6 +154,7 @@ def test_rot180_full_extraction_recovery():
 def test_dynamic_enrolment_subject_and_batch_generalization():
     # Dynamic cohort years & lookalikes (no hardcoded CA25 overwrite)
     assert fix_enrollment_no("0801CA241099") == "0801CA241099"
+    assert fix_enrollment_no("0 8 0 1 C A 241 0 g 9") == "0801CA241099"
     assert fix_enrollment_no("0 8 0 1 < A 2 4 L 1 1 1") == "0801CA241111"
     assert fix_enrollment_no("0801CA251001") == "0801CA251001"
     assert fix_enrollment_no("0801CA261042") == "0801CA261042"

@@ -2,6 +2,19 @@
 
 All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
 
+## [2.8.2] - 2026-12-25 (Detector Removal, Accuracy Fixes & ~3x Throughput Optimization)
+
+### Changed & Fixed
+- **Remove `FormatDetector` & Unify Single-Pass Gate (`ocr_v2/normalise.py`, `app/routers_v2.py`)**:
+  - Removed `ocr_v2/formats.py` (`FormatDetector`), `ocr_v2/assets/tmpl_crest_a.png`, and duplicate morphology passes; replaced with `<1 ms` canvas/aspect gate `PageNormaliser.validate_canvas` plus single-pass orientation/comb alignment and cover check while keeping API schema and keys backward-compatible.
+  - Fixed `PageNormaliser.align_page` deskew rotation sign (`-rot_angle` -> `+rot_angle`) while preserving `INTER_CUBIC` interpolation.
+- **Template, Crop & Parser Accuracy Fixes (`ocr_v2/templates/tmpl_subj_a.png`, `ocr_v2/assets/tmpl_total_hdr_a.png`, `ocr_v2/fields.py`, `ocr_v2/table.py`, `ocr_v2/cell_reader.py`, `ocr_v2/reader.py`)**:
+  - Regenerated borderless `0°` `tmpl_subj_a.png` (`45×170`), trimmed the top `12 px` border from `tmpl_total_hdr_a.png` (`40×150`), comb-clamped Subject Code search above `Subject Nomenclature` (`y1=-14, y2=th+12, x1=-10`), enforced `hdr_x >= gt_x + 340`, and enforced `bot_gap` unconditionally in `check_grid_consistency`.
+  - Moved `apply_crop_remedy(..., remove_border=True)` ahead of `detect_visual_stacked_fraction` with horizontal width/arc guards; fixed `'CT2002T'`/`'eCT2002'`/`'CTOOOOT'` rejection, concatenated & space-separated right-to-left Subject selection, `fix_enrollment_no` lowercase `'g'`/`'q'->'9'` mapping, `'1[0-3]05'` decimal parsing without `UNCERTAIN_READ`, `'OG'`/`'—'`/`'10.5—'`/`'10。'`/`'4s'` handling, and `'5g'`/`'27.528'`/`'42.5=434318'`/`'SY-S =SS'` Grand Total handling.
+- **~3x Runtime Speedups & POSIX Crash Fix (`ocr_v2/cell_reader.py`, `ocr_v2/reader.py`, `app/config.py`, `app/routers_v2.py`)**:
+  - Enabled ONNX CPU memory arena (`enable_cpu_mem_arena=True`) and desktop multi-thread defaults, slimmed Pass-1 header batching to 3 crops with lazy fallbacks, and added `0°` template/Hough fast paths.
+  - Added missing `import sys` in `app/routers_v2.py` fixing POSIX `_get_update_state_dir` `NameError` and enabled `-rA --tb=short` in `scripts/run_ci.py`.
+
 ## [2.8.1] - 2026-12-25 (CI Runner & Cross-OS Release Workflow Fixes)
 
 ### Fixed

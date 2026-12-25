@@ -1,15 +1,18 @@
 """
-ocr_v2.normalise: Image decoding, EXIF orientation correction, canonical resizing,
-and color-agnostic enrolment-comb page deskew and translation alignment (Format 1).
+ocr_v2.normalise: Image decoding, EXIF orientation correction, fast cover pre-gate,
+and single-pass color-agnostic enrolment-comb page deskew & alignment (Format 1).
 """
 
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Union, Optional, Tuple, List, Dict, Any
+import io
+import sys
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
-import io
+
+_BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent)))
 
 
 @dataclass
@@ -28,13 +31,28 @@ class AlignmentResult:
     needs_review: bool
     review_reasons: List[str] = field(default_factory=list)
     comb_box: Optional[Tuple[Tuple[float, float], Tuple[float, float], float]] = None
+    comb_v_bars: int = 0
+    is_valid_cover: bool = True
+
+
+def _normalize_rect_angle(angle: float) -> float:
+    rot_angle = angle if angle < 45 else angle - 180
+    if rot_angle > 45:
+        rot_angle -= 90
+    elif rot_angle < -45:
+        rot_angle += 90
+    return float(rot_angle)
 
 
 class PageNormaliser:
-    """Normalises input document images to a canonical coordinate frame."""
+    """Normalises input Format 1 sheets to canonical coordinates in a single pass."""
 
     def __init__(self, target_width: int = 1600):
         self.target_width = target_width
+        gt_path = _BUNDLE_ROOT / "ocr_v2" / "templates" / "tmpl_gt_a.png"
+        if not gt_path.exists():
+            gt_path = _BUNDLE_ROOT / "ocr_v2" / "assets" / "tmpl_gt_a.png"
+        self._tmpl_gt_a = cv2.imread(str(gt_path), cv2.IMREAD_GRAYSCALE) if gt_path.exists() else None
 
     def decode(self, input_data: Union[str, Path, bytes, np.ndarray]) -> np.ndarray:
         """
@@ -45,19 +63,14 @@ class PageNormaliser:
             img = input_data.copy()
             return self._apply_exif_orientation_array(img)
 
-        # Handle bytes
         if isinstance(input_data, bytes):
-            # Check for JPEG magic bytes
             is_jpeg = input_data.startswith(b"\xff\xd8\xff")
             if is_jpeg:
-                # Fast reduced decode for large JPEG
-                # Check dimensions via PIL header without full decode
                 try:
                     pimg = Image.open(io.BytesIO(input_data))
                     pimg = ImageOps.exif_transpose(pimg)
                     w, h = pimg.size
                     if max(w, h) > 2800:
-                        # Decode via OpenCV reduced color flag
                         arr = np.frombuffer(input_data, dtype=np.uint8)
                         decoded = cv2.imdecode(arr, cv2.IMREAD_REDUCED_COLOR_2)
                         return decoded
@@ -65,11 +78,9 @@ class PageNormaliser:
                 except Exception:
                     arr = np.frombuffer(input_data, dtype=np.uint8)
                     return cv2.imdecode(arr, cv2.IMREAD_COLOR)
-            else:
-                arr = np.frombuffer(input_data, dtype=np.uint8)
-                return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            arr = np.frombuffer(input_data, dtype=np.uint8)
+            return cv2.imdecode(arr, cv2.IMREAD_COLOR)
 
-        # Handle file path
         path = Path(input_data)
         if not path.exists():
             raise FileNotFoundError(f"Image file not found: {path}")
@@ -77,74 +88,23 @@ class PageNormaliser:
         ext = path.suffix.lower()
         if ext in [".jpg", ".jpeg"]:
             try:
-                # Open with PIL for accurate EXIF transposition
                 pimg = Image.open(path)
                 pimg = ImageOps.exif_transpose(pimg)
                 w, h = pimg.size
                 if max(w, h) > 2800:
-                    # Reduced decode is much faster for large camera JPEGs
                     decoded = cv2.imread(str(path), cv2.IMREAD_REDUCED_COLOR_2)
                     if decoded is not None:
                         return decoded
                 return cv2.cvtColor(np.array(pimg.convert("RGB")), cv2.COLOR_RGB2BGR)
             except Exception:
                 return cv2.imread(str(path), cv2.IMREAD_COLOR)
-        else:
-            img = cv2.imread(str(path), cv2.IMREAD_COLOR)
-            if img is None:
-                raise ValueError(f"Failed to read image from path: {path}")
-            return img
+        img = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if img is None:
+            raise ValueError(f"Failed to read image from path: {path}")
+        return img
 
     def _apply_exif_orientation_array(self, img: np.ndarray) -> np.ndarray:
         return img
-
-    def check_orientation_0_180(
-        self,
-        img: np.ndarray,
-        can_gray: Optional[np.ndarray] = None,
-    ) -> Tuple[np.ndarray, bool]:
-        """
-        Detects if page is inverted (180 degrees) using color-agnostic grayscale
-        template anchors and comb-grid geometry (with dark-ink density fallback
-        only for synthetic blank-background unit fixtures).
-        Returns (corrected_image, was_flipped).
-        """
-        from ocr_v2.formats import FormatDetector
-
-        h, w = img.shape[:2]
-        if can_gray is None:
-            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-            scale = self.target_width / float(w)
-            can_gray = cv2.resize(gray, (self.target_width, int(round(h * scale))), interpolation=cv2.INTER_AREA)
-
-        det = getattr(self, "_orientation_detector", None)
-        if det is None:
-            det = FormatDetector()
-            self._orientation_detector = det
-
-        ev0 = det._score_orientation(can_gray)
-        # Fast path: upright Format 1 anchors and comb clearly present
-        if ev0["comb_ok"] and ev0["v_bars"] >= 8 and ev0["s_gt"] >= 0.40:
-            return img, False
-
-        can_180 = cv2.rotate(can_gray, cv2.ROTATE_180)
-        ev180 = det._score_orientation(can_180)
-
-        # Require clear printed-anchor signal (comb or high-conf anchor) before trusting template orientation flip
-        max_gt = max(ev0["s_gt"], ev180["s_gt"])
-        if ev0["comb_ok"] or ev180["comb_ok"] or max_gt >= 0.50:
-            if ev180["total_score"] > ev0["total_score"] + 0.12 and (ev180["comb_ok"] or ev180["s_gt"] >= 0.50):
-                return cv2.rotate(img, cv2.ROTATE_180), True
-            return img, False
-
-        # Fallback for synthetic grayscale fixtures with no printed templates
-        gray_raw = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
-        top_ink = np.sum(gray_raw[: int(h * 0.20), :] < 140)
-        bot_ink = np.sum(gray_raw[int(h * 0.80) :, :] < 140)
-        if top_ink < (h * w * 0.005) and bot_ink > (h * w * 0.015):
-            return cv2.rotate(img, cv2.ROTATE_180), True
-
-        return img, False
 
     def resize_to_canonical_width(self, img: np.ndarray) -> Tuple[np.ndarray, float]:
         """Resizes image to target_width (1600 px), preserving aspect ratio."""
@@ -154,23 +114,70 @@ class PageNormaliser:
         resized = cv2.resize(img, (self.target_width, target_h), interpolation=cv2.INTER_AREA)
         return resized, scale
 
-    def detect_comb_box(
+    def validate_canvas(
+        self,
+        img: np.ndarray,
+        can_gray: Optional[np.ndarray] = None,
+        min_aspect: float = 0.55,
+        max_aspect: float = 0.95,
+    ) -> Tuple[bool, float, List[str], Dict[str, Any]]:
+        """
+        Lightweight (<1 ms) pre-gate replacing FormatDetector's blank/aspect checks.
+        Rejects empty images, uniform blank/dark scans, and landscape/90-deg scans.
+        Returns: (is_ok, aspect_ratio, reasons, features)
+        """
+        if img is None or img.size == 0:
+            return False, 0.0, ["EMPTY_IMAGE"], {}
+
+        h, w = img.shape[:2]
+        ar = w / float(h) if h > 0 else 0.0
+        stats_arr = can_gray if can_gray is not None else img
+        mean_val = float(np.mean(stats_arr))
+        std_val = float(np.std(stats_arr))
+
+        if std_val < 2.0 or mean_val > 252.0 or mean_val < 20.0:
+            return False, ar, ["BLANK_OR_UNIFORM_IMAGE"], {
+                "mean_intensity": mean_val,
+                "std_intensity": std_val,
+                "aspect_ratio": ar,
+            }
+
+        if ar < min_aspect or ar > max_aspect:
+            return False, ar, [f"INVALID_ASPECT_RATIO_{ar:.3f}"], {
+                "mean_intensity": mean_val,
+                "std_intensity": std_val,
+                "aspect_ratio": ar,
+            }
+
+        return True, ar, [], {"mean_intensity": mean_val, "std_intensity": std_val, "aspect_ratio": ar}
+
+    def _match_gt_anchor(self, can_gray: np.ndarray) -> float:
+        """Fast normalized cross-correlation against printed GRAND TOTAL label."""
+        if self._tmpl_gt_a is None:
+            return 0.0
+        ch, cw = can_gray.shape[:2]
+        roi = can_gray[int(0.64 * ch):int(0.92 * ch), int(0.35 * cw):int(0.85 * cw)]
+        th, tw = self._tmpl_gt_a.shape[:2]
+        if roi.shape[0] < th or roi.shape[1] < tw:
+            return 0.0
+        res = cv2.matchTemplate(roi, self._tmpl_gt_a, cv2.TM_CCOEFF_NORMED)
+        return float(res.max())
+
+    def _detect_comb_box_detailed(
         self,
         img_can: np.ndarray,
-    ) -> Tuple[Optional[Tuple[Tuple[float, float], Tuple[float, float], float]], float, str]:
+    ) -> Tuple[Optional[Tuple[Tuple[float, float], Tuple[float, float], float]], float, str, int]:
         """
-        Detects the 12-cell enrolment comb box using pure grayscale adaptive
-        morphology + internal vertical divider verification (zero color masks).
-        Returns: (best_rect, quality_score, status_str)
-        where best_rect is ((cx, cy), (bw, bh), angle) in canonical coordinates.
+        Pure grayscale structural detector for the 12-cell enrolment comb grid.
+        Returns: (best_rect, quality_score, status_str, v_bars)
         """
         hc, wc = img_can.shape[:2]
         sy1, sy2 = int(hc * 0.200), int(hc * 0.410)
         sx1, sx2 = int(wc * 0.460), int(wc * 0.995)
 
         crop = img_can[sy1:sy2, sx1:sx2]
-        if crop.size == 0:
-            return None, 0.0, "CROP_EMPTY"
+        if crop.size == 0 or crop.shape[0] < 40 or crop.shape[1] < 200:
+            return None, 0.0, "CROP_EMPTY", 0
 
         gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
         thresh = cv2.adaptiveThreshold(
@@ -183,7 +190,6 @@ class PageNormaliser:
         grid = cv2.dilate(h_map | v_map, np.ones((3, 3), np.uint8))
 
         contours, _ = cv2.findContours(grid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        # Also include raw closed thresh contours in case a box is skewed (> 4 deg) without internal dividers
         thresh_closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         raw_cnts, _ = cv2.findContours(thresh_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
@@ -193,6 +199,7 @@ class PageNormaliser:
         best_area = 0.0
         best_touches = False
         best_bw = 0.0
+        best_v_bars = 0
 
         for cnt in list(contours) + list(raw_cnts):
             bx, by, bw_b, bh_b = cv2.boundingRect(cnt)
@@ -224,10 +231,11 @@ class PageNormaliser:
                     best_area = area
                     best_touches = touches_top_bot
                     best_bw = bw
+                    best_v_bars = v_bars
                     best_rect = ((cx + sx1, cy + sy1), (bw, bh), angle)
 
         if best_rect is None:
-            return None, 0.0, "COMB_NOT_FOUND"
+            return None, 0.0, "COMB_NOT_FOUND", 0
 
         status = "OK"
         if best_aspect < 6.5 or best_bw < 420.0 or best_touches or best_score < 5000:
@@ -240,7 +248,80 @@ class PageNormaliser:
         if status == "COMB_NOT_FULLY_DETECTED":
             quality = min(quality, 0.45)
 
-        return best_rect, quality, status
+        return best_rect, float(quality), status, best_v_bars
+
+    def detect_comb_box(
+        self,
+        img_can: np.ndarray,
+    ) -> Tuple[Optional[Tuple[Tuple[float, float], Tuple[float, float], float]], float, str]:
+        """Public 3-tuple comb box detector for unit & geometry consumers."""
+        rect, quality, status, _ = self._detect_comb_box_detailed(img_can)
+        return rect, quality, status
+
+    def _resolve_orientation_and_comb(
+        self,
+        can_gray: np.ndarray,
+        upright_comb: Optional[Tuple[Optional[Tuple], float, str, int]] = None,
+    ) -> Tuple[bool, Tuple[Optional[Tuple], float, str, int], float]:
+        """
+        Single-pass orientation check reusing the upright comb detection result.
+        Evaluates 180-deg flip ONLY when upright multi-cell comb evidence is absent/weak.
+        Returns: (was_flipped, chosen_comb_tuple, s_gt_score)
+        """
+        comb0 = upright_comb if upright_comb is not None else self._detect_comb_box_detailed(can_gray)
+        rect0, q0, st0, v0 = comb0
+
+        # Fast path: upright multi-cell enrolment comb clearly found -> skip 180 check
+        if rect0 is not None and v0 >= 6 and q0 >= 0.40:
+            return False, comb0, 0.0
+
+        can_180 = cv2.rotate(can_gray, cv2.ROTATE_180)
+        comb180 = self._detect_comb_box_detailed(can_180)
+        rect180, q180, st180, v180 = comb180
+
+        if rect180 is not None and v180 >= 6:
+            if rect0 is None or v0 < 6 or (v180 > v0 + 2 and q180 > q0):
+                return True, comb180, 0.0
+            return False, comb0, 0.0
+
+        if rect0 is not None and v0 >= 6:
+            return False, comb0, 0.0
+
+        s_gt0 = self._match_gt_anchor(can_gray)
+        s_gt180 = self._match_gt_anchor(can_180)
+        if max(s_gt0, s_gt180) >= 0.45:
+            if s_gt180 > s_gt0 + 0.10:
+                return True, comb180, s_gt180
+            return False, comb0, s_gt0
+
+        # Fallback for synthetic grayscale fixtures with no printed templates or comb
+        hc, wc = can_gray.shape[:2]
+        top_ink = np.sum(can_gray[: max(1, int(hc * 0.20)), :] < 140)
+        bot_ink = np.sum(can_gray[int(hc * 0.80) :, :] < 140)
+        if top_ink < (hc * wc * 0.005) and bot_ink > (hc * wc * 0.015):
+            return True, comb180, max(s_gt0, s_gt180)
+
+        return False, comb0, s_gt0
+
+    def check_orientation_0_180(
+        self,
+        img: np.ndarray,
+        can_gray: Optional[np.ndarray] = None,
+    ) -> Tuple[np.ndarray, bool]:
+        """
+        Detects if page is inverted (180 degrees) using single-pass comb-grid geometry,
+        GT template tiebreak, and dark-ink fallback for template-free synthetic fixtures.
+        """
+        h, w = img.shape[:2]
+        if can_gray is None:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+            scale = self.target_width / float(w)
+            can_gray = cv2.resize(gray, (self.target_width, int(round(h * scale))), interpolation=cv2.INTER_AREA)
+
+        was_flipped, _, _ = self._resolve_orientation_and_comb(can_gray)
+        if was_flipped:
+            return cv2.rotate(img, cv2.ROTATE_180), True
+        return img, False
 
     def align_page(
         self,
@@ -250,28 +331,50 @@ class PageNormaliser:
         align_mode: str = "comb_center",
         pre_can: Optional[np.ndarray] = None,
         pre_can_gray: Optional[np.ndarray] = None,
+        enforce_cover_gate: bool = False,
     ) -> AlignmentResult:
         """
-        Normalises and aligns Format 1 page to canonical template coordinates.
-        Stores `oriented_canonical` on the result so downstream template crops near
-        page edges (e.g. Grand Total) are never clipped by horizontal comb translation.
+        Normalises and aligns Format 1 page in a single pass.
+        Fixes deskew rotation direction (+rot_angle) and stores `oriented_canonical`.
         """
-        reasons = []
+        reasons: List[str] = []
 
-        # 1. 0/180 check
-        oriented_img, was_flipped = self.check_orientation_0_180(img, can_gray=pre_can_gray)
-        if was_flipped:
-            reasons.append("PAGE_ROTATED_180_CORRECTED")
-            img_can, scale = self.resize_to_canonical_width(oriented_img)
-        elif pre_can is not None:
+        if pre_can is not None:
             img_can = pre_can
         else:
-            img_can, scale = self.resize_to_canonical_width(oriented_img)
+            img_can, _ = self.resize_to_canonical_width(img)
+
+        can_gray = (
+            pre_can_gray
+            if pre_can_gray is not None
+            else (cv2.cvtColor(img_can, cv2.COLOR_BGR2GRAY) if img_can.ndim == 3 else img_can)
+        )
+
+        # Single-pass 0/180 orientation check + comb detection
+        was_flipped, (rect, quality, status, v_bars), s_gt_hint = self._resolve_orientation_and_comb(can_gray)
+        if was_flipped:
+            reasons.append("PAGE_ROTATED_180_CORRECTED")
+            img_can = cv2.rotate(img_can, cv2.ROTATE_180)
+            can_gray = cv2.rotate(can_gray, cv2.ROTATE_180)
 
         hc, wc = img_can.shape[:2]
 
-        # 2. Detect comb box (pure grayscale structural grid)
-        rect, quality, status = self.detect_comb_box(img_can)
+        # Cover gate (used in routers_v2 replacing FormatDetector): reject non-cover docs/noise when neither comb nor GT anchor exists
+        if enforce_cover_gate and (rect is None or v_bars < 5):
+            gt_score = s_gt_hint if s_gt_hint > 0.0 else self._match_gt_anchor(can_gray)
+            if gt_score < 0.48:
+                res = AlignmentResult(
+                    image=img_can,
+                    transform=TransformMatrix(rot_deg=0.0),
+                    quality_score=float(gt_score),
+                    needs_review=True,
+                    review_reasons=["SHEET_NOT_RECOGNISED"],
+                    comb_box=None,
+                    comb_v_bars=int(v_bars),
+                    is_valid_cover=False,
+                )
+                res.oriented_canonical = img_can
+                return res
 
         if rect is None:
             reasons.append("RESCAN_RECOMMENDED: COMB_DETECTION_FAILED")
@@ -283,18 +386,14 @@ class PageNormaliser:
                 needs_review=True,
                 review_reasons=reasons,
                 comb_box=None,
+                comb_v_bars=0,
+                is_valid_cover=True,
             )
             res.oriented_canonical = img_can
             return res
 
         (cx, cy), (bw, bh), angle = rect
-
-        # Normalize rotation angle
-        rot_angle = angle if angle < 45 else angle - 180
-        if rot_angle > 45:
-            rot_angle -= 90
-        elif rot_angle < -45:
-            rot_angle += 90
+        rot_angle = _normalize_rect_angle(angle)
 
         needs_review = False
 
@@ -302,7 +401,6 @@ class PageNormaliser:
             needs_review = True
             reasons.append("RESCAN_RECOMMENDED: COMB_NOT_FULLY_DETECTED")
 
-        # Check if comb touches canvas/page boundaries
         c_left = cx - bw / 2.0
         c_right = cx + bw / 2.0
         c_top = cy - bh / 2.0
@@ -320,11 +418,12 @@ class PageNormaliser:
                 needs_review=True,
                 review_reasons=reasons,
                 comb_box=rect,
+                comb_v_bars=int(v_bars),
+                is_valid_cover=True,
             )
             res.oriented_canonical = img_can
             return res
 
-        # Expected nominal comb center
         if format_config and "fields" in format_config and "enrollment_no" in format_config["fields"]:
             e_roi = format_config["fields"]["enrollment_no"]["roi"]
             cx_nom = (e_roi[0] + e_roi[2]) / 2.0 * wc
@@ -336,25 +435,22 @@ class PageNormaliser:
         dx = cx_nom - cx
         dy = cy_nom - cy
 
-        # Affine correction matrix
-        if align_mode == "image_center":
-            center_x, center_y = wc / 2.0, hc / 2.0
-            M_rot = cv2.getRotationMatrix2D((center_x, center_y), -rot_angle, 1.0)
+        # +rot_angle levels up-to-right edges clockwise in OpenCV getRotationMatrix2D
+        if abs(rot_angle) < 0.08 and abs(dx) < 0.5 and abs(dy) < 0.5:
+            aligned_img = img_can
+            M_rot = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+        else:
+            rot_pivot = (wc / 2.0, hc / 2.0) if align_mode == "image_center" else (cx, cy)
+            M_rot = cv2.getRotationMatrix2D(rot_pivot, rot_angle, 1.0)
             M_rot[0, 2] += dx
             M_rot[1, 2] += dy
-        else:
-            # comb_center
-            M_rot = cv2.getRotationMatrix2D((cx, cy), -rot_angle, 1.0)
-            M_rot[0, 2] += (cx_nom - cx)
-            M_rot[1, 2] += (cy_nom - cy)
-
-        aligned_img = cv2.warpAffine(
-            img_can,
-            M_rot,
-            (wc, hc),
-            flags=cv2.INTER_CUBIC,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
+            aligned_img = cv2.warpAffine(
+                img_can,
+                M_rot,
+                (wc, hc),
+                flags=cv2.INTER_CUBIC,
+                borderMode=cv2.BORDER_REPLICATE,
+            )
 
         if abs(rot_angle) > 3.6:
             needs_review = True
@@ -372,6 +468,8 @@ class PageNormaliser:
             needs_review=needs_review,
             review_reasons=reasons,
             comb_box=aligned_comb_box,
+            comb_v_bars=int(v_bars),
+            is_valid_cover=True,
         )
         res.oriented_canonical = img_can
         return res

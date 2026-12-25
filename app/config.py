@@ -43,7 +43,7 @@ class Settings:
     Application configuration settings with environment variable fallbacks.
     """
     APP_TITLE: str = "Exam Paper OCR Extractor API"
-    APP_VERSION: str = "2.8.1"
+    APP_VERSION: str = "2.8.2"
     APP_DESCRIPTION: str = "FastAPI backend for structured field extraction from exam cover-sheet images."
     DEBUG: bool = os.getenv("DEBUG", "false").lower() in {"1", "true", "yes"}
 
@@ -65,7 +65,10 @@ class Settings:
     MAX_FILES_PER_JOB: int = int(os.getenv("MAX_FILES_PER_JOB", "100"))
     MAX_QUEUED_JOBS: int = int(os.getenv("MAX_QUEUED_JOBS", "10"))
     WORKERS: int = int(os.getenv("WORKERS", "2"))
-    ORT_THREADS: int = int(os.getenv("ORT_THREADS", "2" if WORKERS > 1 else "4"))
+    ORT_THREADS: int = int(os.getenv(
+        "ORT_THREADS",
+        str(2 if int(os.getenv("WORKERS", "1")) > 1 else min(4, max(2, os.cpu_count() or 2))),
+    ))
     RETENTION_DAYS: int = int(os.getenv("RETENTION_DAYS", "7"))
 
     # Feature Toggles

@@ -667,4 +667,23 @@ def test_macos_updater_isolation_and_dmg_upgrade(tmp_path, monkeypatch):
         srv.server_close()
 
 
+def test_routers_v2_get_update_state_dir_posix_and_darwin(tmp_path, monkeypatch):
+    from app.routers_v2 import _get_update_state_dir
+
+    monkeypatch.delenv("EXAMSCAN_STATE_DIR", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    p_mac = _get_update_state_dir(os_name="posix")
+    assert p_mac == tmp_path / "Library" / "Application Support" / "ExamScan"
+    assert p_mac.is_dir()
+
+    monkeypatch.setattr("sys.platform", "linux")
+    p_linux = _get_update_state_dir(os_name="posix")
+    assert p_linux == tmp_path / ".local" / "share" / "ExamScan"
+    assert p_linux.is_dir()
+
+
+
 
