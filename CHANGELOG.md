@@ -2,6 +2,19 @@
 
 All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
 
+## [2.8.0] - 2026-12-25 (Streamlined Color-Agnostic Format 1 & Batched ONNX Pipeline)
+
+### Added & Changed
+- **Format 1 Only & Legacy Removal (`ocr/`, `tests/`, `format_v2.yaml`, `app/`)**:
+  - Removed deprecated Format B (`format_v2`), legacy v1 (`ocr/`, `tests/`, `app/services/ocr_service.py`, `scripts/run_ocr.py`, `scripts/reextract_format_v2_fallbacks.py`), and unused Format B templates/assets (`-2,627` legacy LOC, `36` tracked files in production `manifest.json`).
+- **Color-Agnostic Format, Orientation & Comb Detection (`ocr_v2/formats.py`, `ocr_v2/normalise.py`, `ocr_v2/fields.py`, `ocr_v2/table.py`, `ocr_v2/reader.py`)**:
+  - Replaced RGB red-ink detection masks with grayscale template matching (`GRAND TOTAL`, `Subject Code`, crest) and morphological 12-cell grid geometry (`v_bars >= 8`) plus conditional `180°` orientation recovery, lifting 2026 black-ink M.C.A. cover-sheet accuracy from `25%` format / `0%` fields to `100%` Format, Enrolment, Subject Code (`CT20005`), and Grand Total.
+  - Generalized enrolment cohort normalization (`0801CA24xxxx`, `CA25xxxx`, `CA26xxxx`, etc.), removed closed `known_codes` snapping (`CT10718`/`CT10715`), and handled dual slash-separated subject codes (`CT20005/CT20004` -> `CT20005`).
+- **Single Resize, 2-Pass Batched ONNX & Review Propagation (`app/routers_v2.py`, `configs/formats/format_original.yaml`, `frontend/app.js`)**:
+  - Consolidated canonical `1600px` resize across detection/normalisation/alignment and batched all header crops into 1 ONNX pass + Q-cells into 1 ONNX pass (`2.00` ORT calls/sheet; `2.17x` faster mean sheet latency on Format A Tune `n=34`).
+  - Removed artificial 4% Q-cell border padding (`crop_pad_pct: 0.0`) with clean border removal (`95.0%` Q-cell accuracy on M.C.A. 2026 photos; `92.94%` on Tune `n=34`), and propagated uncertain/failed Q-cell flags (`Q_MARKS_REVIEW_Q*`) to `overall_needs_review`.
+  - Synchronized `models/manifest.json`, `models/registry.json`, `.gitattributes` LF/CRLF manifest hashing, and added `[InstallDelete]` `_internal` cleanup to `packaging/ExamScanInstaller.iss`.
+
 ## [2.7.0] - 2026-12-04 (macOS App Bundle `.dmg` & Cross-Platform Release Isolation)
 
 ### Added & Fixed
