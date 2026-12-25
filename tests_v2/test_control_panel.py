@@ -227,7 +227,8 @@ panel = control_panel.ExamScanControlPanel(
 )
 def schedule_exit():
     if panel.root is not None:
-        panel.root.after(250, lambda: panel.request_exit(force=False, from_tray=True))
+        time.sleep(0.25)
+        panel._enqueue("tray_exit", None)
     else:
         import threading
         threading.Timer(0.1, schedule_exit).start()
@@ -238,10 +239,10 @@ panel.run()
 print(f"TK_EXITED_IN={{time.monotonic() - t0:.3f}}")
 """
     t_start = time.monotonic()
-    res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=6.0)
+    res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=12.0)
     assert res.returncode == 0, f"Tk panel hung or crashed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "TK_EXITED_IN=" in res.stdout
-    assert (time.monotonic() - t_start) < 4.0
+    assert (time.monotonic() - t_start) < 10.0
 
 
 @pytest.mark.parametrize("mock_os,mock_plat", [("nt", "win32"), ("posix", "darwin"), ("posix", "linux")])

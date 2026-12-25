@@ -167,6 +167,11 @@ jobs:
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           $alreadyPublished = "false"
+          $prevErrorAction = $ErrorActionPreference
+          $hasNativePref = Test-Path variable:PSNativeCommandUseErrorActionPreference
+          if ($hasNativePref) { $prevNativePref = $PSNativeCommandUseErrorActionPreference }
+          $ErrorActionPreference = "Continue"
+          if ($hasNativePref) { $PSNativeCommandUseErrorActionPreference = $false }
           try {
             $raw = & gh release view "$tag" --json isDraft -q .isDraft 2>$null
             if ($LASTEXITCODE -eq 0 -and "$raw".Trim().ToLower() -eq "false") {
@@ -174,6 +179,10 @@ jobs:
             }
           } catch {
             $alreadyPublished = "false"
+          } finally {
+            $ErrorActionPreference = $prevErrorAction
+            if ($hasNativePref) { $PSNativeCommandUseErrorActionPreference = $prevNativePref }
+            $global:LASTEXITCODE = 0
           }
           "already_published=$alreadyPublished" >> $env:GITHUB_OUTPUT
 

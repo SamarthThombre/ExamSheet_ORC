@@ -71,6 +71,8 @@ def test_updater_check_download_verify_and_tamper_rejection(tmp_path, monkeypatc
 
     monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
     monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(updater, "_is_windows", lambda: True)
 
     fake_exe = serve_dir / "ExamScanSetup-9.9.9.exe"
     fake_payload = b"MZ-MOCK-INSTALLER-PAYLOAD" * 64
@@ -240,6 +242,8 @@ def test_generate_release_metadata_extracts_changelog(tmp_path):
 def test_trigger_safe_self_upgrade_dry_run_drains_and_builds_helper(tmp_path, monkeypatch):
     state_dir = tmp_path / "state"
     monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(updater, "_is_windows", lambda: True)
     installer = tmp_path / "ExamScanSetup-2.2.2.exe"
     installer.write_bytes(b"INSTALLER-EXE-BYTES")
     good_sha = hashlib.sha256(installer.read_bytes()).hexdigest()
@@ -471,6 +475,8 @@ def test_updater_sends_nocache_headers(tmp_path, monkeypatch):
     serve_dir.mkdir()
     monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
     monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(updater, "_is_windows", lambda: True)
 
     payload = b"MZ-CACHE-CHECK-BODY"
     (serve_dir / "ExamScanSetup-9.9.9.exe").write_bytes(payload)
@@ -525,13 +531,13 @@ def test_release_workflow_single_tag_trigger_and_atomic_publish():
         assert "tags:" in wf and '"v*"' in wf, f"{wf_name} must trigger on v* tags"
         assert "branches:" not in wf, f"{wf_name} must not trigger duplicate builds on main pushes"
 
-    assert "macos-14" in ci_wf and "macos-15-intel" in ci_wf and "fail-fast: false" in ci_wf
+    assert "macos-15" in ci_wf and "macos-15-intel" in ci_wf and "fail-fast: false" in ci_wf
     assert "draft: true" in win_wf and "draft: false" in win_wf
     assert "ExamScanSetup-" in win_wf and "latest.json" in win_wf and "SHA256SUMS.txt" in win_wf
     assert "latest-macos.json" not in win_wf and ".dmg" not in win_wf
 
     mac_build_sh = (ROOT / "packaging" / "macos" / "build_mac_dmg.sh").read_text(encoding="utf-8")
-    assert "macos-14" in mac_wf and "macos-15-intel" in mac_wf and "fail-fast: false" in mac_wf
+    assert "macos-15" in mac_wf and "macos-15-intel" in mac_wf and "fail-fast: false" in mac_wf
     assert "arm64" in mac_wf and "x86_64" in mac_wf
     assert "RUN_APP_SMOKE" in mac_wf and "RUN_DMG_SMOKE" in mac_wf
     assert "smoke_test_packaged_app.py" in mac_build_sh and "smoke_test_packaged_app.py" in win_wf

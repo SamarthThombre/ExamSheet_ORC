@@ -2,6 +2,16 @@
 
 All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
 
+## [2.8.1] - 2026-12-25 (CI Runner & Cross-OS Release Workflow Fixes)
+
+### Fixed
+- **GitHub Actions Workflows (`.github/workflows/ci.yml`, `release.yml`, `release-macos.yml`)**:
+  - Migrated Apple Silicon macOS runner labels from retired `macos-14` (retired Nov 2, 2026) to `macos-15` for `arm64` CI and release builds while keeping `macos-15-intel` for `x86_64`.
+  - Fixed Windows release Step `Check if release is already published` in `release.yml` resetting `$global:LASTEXITCODE = 0` when `gh release view` probes an unpublished tag.
+- **macOS CI Test Safety (`tests_v2/test_autoupdate.py`, `tests_v2/test_control_panel.py`)**:
+  - Explicitly scoped Windows `.exe`/`.ps1` self-update tests to `win32` / `_is_windows=True` so they do not fail on real `darwin` hosts.
+  - Enqueued `tray_exit` through the thread-safe UI queue instead of invoking `panel.root.after` from a worker thread on macOS Cocoa Tk.
+
 ## [2.8.0] - 2026-12-25 (Streamlined Color-Agnostic Format 1 & Batched ONNX Pipeline)
 
 ### Added & Changed
