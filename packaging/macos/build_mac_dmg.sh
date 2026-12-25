@@ -37,6 +37,9 @@ if find "$APP_BUNDLE" -name "win_tray.py" | grep -q .; then
   exit 1
 fi
 
+echo "=== Isolating Python OpenSSL dylibs inside ${APP_BUNDLE} ==="
+python3 scripts/fix_macos_python_openssl.py "$APP_BUNDLE"
+
 echo "=== Ad-hoc code signing ${APP_BUNDLE} ==="
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
