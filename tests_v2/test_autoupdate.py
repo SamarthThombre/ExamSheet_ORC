@@ -71,7 +71,7 @@ def test_updater_check_download_verify_and_tamper_rejection(tmp_path, monkeypatc
 
     monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
     monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
-    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(updater, "_current_platform", lambda: "win32")
     monkeypatch.setattr(updater, "_is_windows", lambda: True)
 
     fake_exe = serve_dir / "ExamScanSetup-9.9.9.exe"
@@ -242,7 +242,7 @@ def test_generate_release_metadata_extracts_changelog(tmp_path):
 def test_trigger_safe_self_upgrade_dry_run_drains_and_builds_helper(tmp_path, monkeypatch):
     state_dir = tmp_path / "state"
     monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
-    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(updater, "_current_platform", lambda: "win32")
     monkeypatch.setattr(updater, "_is_windows", lambda: True)
     installer = tmp_path / "ExamScanSetup-2.2.2.exe"
     installer.write_bytes(b"INSTALLER-EXE-BYTES")
@@ -475,7 +475,7 @@ def test_updater_sends_nocache_headers(tmp_path, monkeypatch):
     serve_dir.mkdir()
     monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
     monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
-    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(updater, "_current_platform", lambda: "win32")
     monkeypatch.setattr(updater, "_is_windows", lambda: True)
 
     payload = b"MZ-CACHE-CHECK-BODY"
@@ -608,7 +608,7 @@ def test_macos_updater_isolation_and_dmg_upgrade(tmp_path, monkeypatch):
     assert updater.get_latest_metadata_url("win32") == updater.LATEST_JSON_URL
 
     # Ensure Windows-only metadata NEVER feeds darwin updates
-    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr(updater, "_current_platform", lambda: "darwin")
     monkeypatch.setattr(updater, "_is_windows", lambda: False)
     win_only_meta = {
         "version": "9.9.9",
@@ -683,6 +683,66 @@ def test_routers_v2_get_update_state_dir_posix_and_darwin(tmp_path, monkeypatch)
     p_linux = _get_update_state_dir(os_name="posix")
     assert p_linux == tmp_path / ".local" / "share" / "ExamScan"
     assert p_linux.is_dir()
+
+
+def test_updater_isolated_platform_mock_preserves_stdlib_urllib_and_ssl(tmp_path, monkeypatch):
+    import ast
+    import urllib.request
+
+    # Guard against mutating global sys.platform to 'win32' in autoupdate tests
+    # (which crashes stdlib ssl.load_default_certs during lazy build_opener() on Linux/macOS).
+    src = (ROOT / "tests_v2" / "test_autoupdate.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and len(node.args) >= 2:
+            a0, a1 = node.args[0], node.args[1]
+            if (
+                isinstance(a0, ast.Constant)
+                and isinstance(a1, ast.Constant)
+                and a0.value == "sys.platform"
+                and a1.value == "win32"
+            ):
+                pytest.fail(f"Unsafe global sys.platform='win32' monkeypatch at line {node.lineno}; mock updater._current_platform instead")
+
+    state_dir = tmp_path / "state"
+    serve_dir = tmp_path / "remote"
+    serve_dir.mkdir()
+    monkeypatch.setenv("EXAMSCAN_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("EXAMSCAN_DISABLE_UPDATE_CHECK", raising=False)
+    monkeypatch.setattr(updater, "_current_platform", lambda: "win32")
+    monkeypatch.setattr(updater, "_is_windows", lambda: True)
+    monkeypatch.setattr(urllib.request, "_opener", None)
+
+    payload = b"MZ-OPENER-LAZY-INIT"
+    (serve_dir / "ExamScanSetup-9.9.9.exe").write_bytes(payload)
+    sha = hashlib.sha256(payload).hexdigest()
+    srv, base_url = _serve_directory(serve_dir)
+    try:
+        (serve_dir / "latest.json").write_text(
+            json.dumps(
+                {
+                    "version": "9.9.9",
+                    "tag": "v9.9.9",
+                    "platforms": {
+                        "windows": {
+                            "url": f"{base_url}/ExamScanSetup-9.9.9.exe",
+                            "filename": "ExamScanSetup-9.9.9.exe",
+                            "sha256": sha,
+                            "size_bytes": len(payload),
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        res = updater.check_for_updates("2.8.2", url=f"{base_url}/latest.json")
+        assert res["update_available"] is True
+        assert res["error"] is None
+        assert res["installer_filename"] == "ExamScanSetup-9.9.9.exe"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
 
 
 

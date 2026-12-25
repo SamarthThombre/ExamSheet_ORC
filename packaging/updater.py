@@ -28,8 +28,12 @@ LATEST_JSON_MAC_URL = "https://github.com/SamarthThombre/ExamSheet_ORC/releases/
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$")
 
 
+def _current_platform() -> str:
+    return sys.platform
+
+
 def get_latest_metadata_url(platform_name: Optional[str] = None) -> str:
-    plat = sys.platform if platform_name is None else platform_name
+    plat = _current_platform() if platform_name is None else platform_name
     if plat == "darwin":
         return LATEST_JSON_MAC_URL
     return LATEST_JSON_URL
@@ -45,7 +49,7 @@ def get_state_dir(
     elif (os.name if os_name is None else os_name) == "nt":
         local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         p = Path(local_app) / "ExamScan"
-    elif (sys.platform if platform_name is None else platform_name) == "darwin":
+    elif (_current_platform() if platform_name is None else platform_name) == "darwin":
         p = Path.home() / "Library" / "Application Support" / "ExamScan"
     else:
         xdg_data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
@@ -185,7 +189,7 @@ def _resolve_platform_asset(
     platform_name: Optional[str] = None,
     machine: Optional[str] = None,
 ) -> tuple[str, str, str, Any]:
-    plat = sys.platform if platform_name is None else platform_name
+    plat = _current_platform() if platform_name is None else platform_name
     platforms = meta.get("platforms") if isinstance(meta.get("platforms"), dict) else {}
 
     if plat == "darwin":
@@ -565,7 +569,7 @@ def trigger_safe_self_upgrade(
         if actual != expected_sha256.strip().lower():
             raise ValueError("Installer SHA-256 check failed immediately prior to execution.")
 
-    if sys.platform == "darwin" and not _is_windows():
+    if _current_platform() == "darwin" and not _is_windows():
         mac_res = trigger_mac_dmg_upgrade(
             dmg_path=installer_path,
             expected_sha256=expected_sha256,
