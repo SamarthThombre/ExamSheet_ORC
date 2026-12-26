@@ -159,16 +159,9 @@ def test_patch_bundle_openssl_isolates_ssl_and_hashlib_from_cv2(tmp_path):
             return subprocess.CompletedProcess(cmd, 0, stdout=body, stderr="")
         if cmd[:2] == ["otool", "-l"]:
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-        if cmd[0] == "install_name_tool" and cmd[1] == "-id":
-            new_id, target = cmd[2], cmd[3]
-            if otool_state.get(target):
-                otool_state[target][0] = new_id
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         if cmd[0] == "install_name_tool" and cmd[1] == "-change":
             old_dep, new_dep, target = cmd[2], cmd[3], cmd[4]
             otool_state[target] = [new_dep if d == old_dep else d for d in otool_state[target]]
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-        if cmd[:2] == ["codesign", "--remove-signature"]:
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         raise AssertionError(f"Unexpected command: {cmd}")
 
@@ -181,6 +174,8 @@ def test_patch_bundle_openssl_isolates_ssl_and_hashlib_from_cv2(tmp_path):
     assert discovered["crypto"] == ("libcrypto.3.dylib", host_crypto.resolve())
 
     result = patch_bundle_openssl(app_bundle, discovered, runner=fake_runner)
+    assert not any(c[:2] == ["codesign", "--remove-signature"] for c in commands_run)
+    assert not any(c[:2] == ["install_name_tool", "-id"] for c in commands_run)
     assert (fw_dir / "libssl.3.dylib").read_bytes() == b"python-openssl-3.4-ssl"
     assert (fw_dir / "libcrypto.3.dylib").read_bytes() == b"python-openssl-3.4-crypto"
     assert (app_cv2 / "libssl.3.dylib").read_bytes() == b"cv2-old-ssl"
@@ -199,6 +194,35 @@ def test_patch_bundle_openssl_isolates_ssl_and_hashlib_from_cv2(tmp_path):
 
     with pytest.raises(RuntimeError, match="Forbidden dynamic library reference|expected ssl"):
         verify_bundle_openssl(fw_dir, "libssl.3.dylib", "libcrypto.3.dylib", runner=fake_runner)
+
+
+def test_install_name_change_falls_back_to_lipo_thin_on_universal_binary(tmp_path):
+    from scripts.fix_macos_python_openssl import _install_name_change
+
+    target = tmp_path / "libssl.3.dylib"
+    target.write_bytes(b"universal2")
+    calls: list[list[str]] = []
+
+    def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        if cmd[0] == "install_name_tool":
+            # Fail once on universal binary, succeed after lipo -thin
+            if not any(c[:2] == ["lipo", "-thin"] or (len(c) >= 4 and c[2] == "-thin") for c in calls):
+                return subprocess.CompletedProcess(
+                    cmd, 1, stdout="", stderr="link edit information does not fill the __LINKEDIT segment"
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[:2] == ["lipo", "-archs"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="x86_64 arm64\n", stderr="")
+        if cmd[0] == "lipo" and "-thin" in cmd:
+            out_path = Path(cmd[cmd.index("-output") + 1])
+            out_path.write_bytes(b"arm64-thin")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    _install_name_change(target, "/old/libcrypto.3.dylib", "@loader_path/libcrypto.3.dylib", fake_runner, target_arch="arm64")
+    assert target.read_bytes() == b"arm64-thin"
+    assert any("-thin" in c and "arm64" in c for c in calls)
 
 
 def test_build_mac_dmg_invokes_openssl_fix_before_codesign():

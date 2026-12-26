@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import shutil
 import stat
 import subprocess
@@ -248,8 +249,54 @@ def _make_writable(path: Path) -> None:
         pass
 
 
-def _strip_signature(path: Path, runner: CommandRunner) -> None:
-    runner(["codesign", "--remove-signature", str(path)])
+def _resolve_target_arch() -> Optional[str]:
+    raw = (os.environ.get("TARGET_ARCH") or platform.machine() or "").strip().lower()
+    if raw in {"arm64", "aarch64"}:
+        return "arm64"
+    if raw in {"x86_64", "amd64"}:
+        return "x86_64"
+    return None
+
+
+def _install_name_change(
+    target: Path,
+    old_dep: str,
+    new_dep: str,
+    runner: CommandRunner,
+    target_arch: Optional[str] = None,
+) -> None:
+    """
+    Update a Mach-O LC_LOAD_DYLIB dependency without calling `codesign --remove-signature`
+    (which corrupts __LINKEDIT on universal2 binaries in newer Xcode toolchains).
+    Falls back to thinning a universal2 binary to `target_arch` if needed.
+    """
+    cmd = ["install_name_tool", "-change", old_dep, new_dep, str(target)]
+    res = runner(cmd)
+    if res.returncode == 0:
+        return
+
+    arch = target_arch or _resolve_target_arch()
+    if arch:
+        archs_res = runner(["lipo", "-archs", str(target)])
+        if archs_res.returncode == 0:
+            archs = archs_res.stdout.split()
+            if len(archs) > 1 and arch in archs:
+                thin_tmp = target.with_name(f"{target.name}.{arch}.thin")
+                try:
+                    _run_checked(
+                        ["lipo", str(target), "-thin", arch, "-output", str(thin_tmp)],
+                        runner,
+                    )
+                    thin_tmp.replace(target)
+                    _make_writable(target)
+                    _run_checked(cmd, runner)
+                    return
+                finally:
+                    if thin_tmp.exists():
+                        thin_tmp.unlink(missing_ok=True)
+
+    detail = (res.stderr or res.stdout or "").strip()
+    raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(cmd)}\n{detail}")
 
 
 def patch_bundle_openssl(
@@ -257,6 +304,7 @@ def patch_bundle_openssl(
     openssl_dylibs: dict[str, tuple[str, Path]],
     runner: CommandRunner = _default_runner,
     verify_otool: bool = True,
+    target_arch: Optional[str] = None,
 ) -> dict[str, object]:
     """
     Copy Python's libssl and libcrypto into Contents/Frameworks/ and rewrite
@@ -270,24 +318,26 @@ def patch_bundle_openssl(
     dst_crypto = fw_dir / crypto_name
     dst_ssl = fw_dir / ssl_name
 
-    # Stage libcrypto first, then libssl linked strictly to its sibling libcrypto
+    # Stage libcrypto first, then libssl linked strictly to its sibling libcrypto.
+    # Leave LC_ID_DYLIB intact and do not invoke `codesign --remove-signature`;
+    # downstream `codesign --force --deep --sign -` re-signs the whole bundle cleanly.
     for src, dst in ((crypto_src, dst_crypto), (ssl_src, dst_ssl)):
         if dst.exists() or dst.is_symlink():
             _make_writable(dst)
             dst.unlink()
         shutil.copy2(src, dst)
         _make_writable(dst)
-        _strip_signature(dst, runner)
-
-    _run_checked(["install_name_tool", "-id", f"@rpath/{crypto_name}", str(dst_crypto)], runner)
-    _run_checked(["install_name_tool", "-id", f"@rpath/{ssl_name}", str(dst_ssl)], runner)
 
     ssl_deps = parse_otool_deps(_run_checked(["otool", "-L", str(dst_ssl)], runner))
-    for dep in ssl_deps:
-        if _classify_openssl_name(dep) == "crypto":
-            target = f"@loader_path/{crypto_name}"
-            if dep != target:
-                _run_checked(["install_name_tool", "-change", dep, target, str(dst_ssl)], runner)
+    ssl_crypto_changes = list(
+        dict.fromkeys(
+            (dep, f"@loader_path/{crypto_name}")
+            for dep in ssl_deps
+            if _classify_openssl_name(dep) == "crypto" and dep != f"@loader_path/{crypto_name}"
+        )
+    )
+    for old_dep, new_dep in ssl_crypto_changes:
+        _install_name_change(dst_ssl, old_dep, new_dep, runner, target_arch=target_arch)
 
     dynloads = _collect_real_python_dynloads(fw_dir)
     patched_files: list[str] = []
@@ -318,9 +368,8 @@ def patch_bundle_openssl(
 
         if changes:
             _make_writable(so_path)
-            _strip_signature(so_path, runner)
-            for old_dep, new_dep in changes:
-                _run_checked(["install_name_tool", "-change", old_dep, new_dep, str(so_path)], runner)
+            for old_dep, new_dep in dict.fromkeys(changes):
+                _install_name_change(so_path, old_dep, new_dep, runner, target_arch=target_arch)
             patched_files.append(so_path.name)
 
     if not ssl_so_found:
