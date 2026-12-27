@@ -54,6 +54,7 @@ ADVISORY_FLAG_PATTERNS = [
     r"INVALID_LENGTH",
     r"ROLL_OUT_OF_RANGE",
     r"ROLL_OUTLIER",
+    r"COHORT_OUTLIER",
     r"DUPLICATE_ENROLMENT",
     r"READ_NOT_IN_ROSTER",
 ]
@@ -107,6 +108,44 @@ class BatchReviewManager:
     def __init__(self):
         pass
 
+    @staticmethod
+    def _extract_enrol_str(s: Dict[str, Any]) -> str:
+        enrol_val = None
+        if "enrolment" in s and isinstance(s["enrolment"], dict):
+            enrol_val = s["enrolment"].get("value")
+        elif "pred_enrol" in s:
+            enrol_val = s.get("pred_enrol")
+        elif "enrollment_no" in s:
+            enrol_val = s.get("enrollment_no")
+        return str(enrol_val).strip() if enrol_val is not None else ""
+
+    @staticmethod
+    def _is_batch_corroborated_low_conf(s: Dict[str, Any], clean_reasons: List[str], sheet_count: int) -> bool:
+        """
+        Permits batch-corroborated Enrolment LOW_CONFIDENCE (0.72..0.84) to resolve as clean
+        when cohort/serial/uniqueness checks and Q1-Q5 + Total marks_sum == AGREE all confirm it.
+        Single-sheet (< 5) evaluation stays strictly conservative.
+        """
+        if sheet_count < 5 or not clean_reasons:
+            return False
+        enrol = s.get("enrolment")
+        if not isinstance(enrol, dict):
+            return False
+        if float(enrol.get("confidence", 0.0)) < 0.72:
+            return False
+        if any(not re.match(r"^(?:ENROL_)?LOW_CONFIDENCE_\d+\.\d+$", r) for r in clean_reasons):
+            return False
+        ms = s.get("marks_sum")
+        if not isinstance(ms, dict) or ms.get("status") != "AGREE":
+            return False
+        q_list = s.get("q_marks") or s.get("question_marks") or []
+        if len(q_list) != 5 or any(q.get("value") is None or bool(q.get("flags")) for q in q_list):
+            return False
+        tm = s.get("total_marks") or {}
+        if tm.get("value") is None or "needs_review" in (tm.get("flags") or []):
+            return False
+        return True
+
     def evaluate_batch(
         self,
         sheets: List[Dict[str, Any]],
@@ -116,11 +155,10 @@ class BatchReviewManager:
         """
         Evaluates batch-level review signals:
         1. Duplicate enrolment: sheets sharing identical predicted enrolment get DUPLICATE_ENROLMENT.
-        2. Roll plausibility check: roll serial whose leading digit differs from batch majority (>= 90%)
-           or falls outside configured roll_range gets ROLL_OUTLIER.
+        2. Cohort-year & roll plausibility checks: COHORT_OUTLIER and ROLL_OUTLIER (leading-digit,
+           cluster deviation, or outside roll_range).
         3. Optional roster: sheets not in roster get READ_NOT_IN_ROSTER.
-           Roster entries not seen on any sheet are reported as missing_from_batch.
-        4. Updates per-sheet rescan_recommended, needs_review, and review_reasons.
+        4. Batch-corroborated clean-AGREE handling & rescan_recommended vs needs_review classification.
         """
         if not sheets:
             return BatchReviewResult(
@@ -133,27 +171,26 @@ class BatchReviewManager:
                 sheets=[],
             )
 
-        # Deep/shallow copy sheets to avoid unexpected mutation
         updated_sheets: List[Dict[str, Any]] = []
         enrol_map: Dict[str, List[int]] = {}
+        sheet_cohorts: Dict[int, int] = {}
+        sheet_serials: Dict[int, str] = {}
 
-        # 1. Collect predicted enrolments
+        # 1. Collect predicted enrolments, cohorts, and 4-digit roll serials
         for idx, s in enumerate(sheets):
             s_copy = dict(s)
             updated_sheets.append(s_copy)
-
-            # Extract enrolment value
-            enrol_val = None
-            if "enrolment" in s_copy and isinstance(s_copy["enrolment"], dict):
-                enrol_val = s_copy["enrolment"].get("value")
-            elif "pred_enrol" in s_copy:
-                enrol_val = s_copy["pred_enrol"]
-            elif "enrollment_no" in s_copy:
-                enrol_val = s_copy["enrollment_no"]
-
-            enrol_str = str(enrol_val).strip() if enrol_val is not None else ""
+            enrol_str = self._extract_enrol_str(s_copy)
             if enrol_str:
                 enrol_map.setdefault(enrol_str, []).append(idx)
+                m_coh = re.match(r"^[0-9A-Za-z]{6}(\d{2})(\d{4})$", enrol_str)
+                if m_coh:
+                    sheet_cohorts[idx] = int(m_coh.group(1))
+                    sheet_serials[idx] = m_coh.group(2)
+                else:
+                    m_ser = re.search(r"(\d{4})$", enrol_str)
+                    if m_ser:
+                        sheet_serials[idx] = m_ser.group(1)
 
         # 2. Duplicate detection
         duplicate_map: Dict[str, List[str]] = {}
@@ -165,51 +202,53 @@ class BatchReviewManager:
                 ]
                 duplicate_map[enrol_str] = sheet_names
                 for i in idx_list:
-                    s = updated_sheets[i]
-                    # Append DUPLICATE_ENROLMENT
-                    self._add_sheet_reason(s, "DUPLICATE_ENROLMENT")
+                    self._add_sheet_reason(updated_sheets[i], "DUPLICATE_ENROLMENT")
 
-        # 3. Batch roll plausibility check (ROLL_OUTLIER)
-        serials: List[str] = []
-        sheet_serials: Dict[int, str] = {}
-        for idx, s in enumerate(updated_sheets):
-            enrol_val = None
-            if "enrolment" in s and isinstance(s["enrolment"], dict):
-                enrol_val = s["enrolment"].get("value")
-            elif "pred_enrol" in s:
-                enrol_val = s.get("pred_enrol")
-            elif "enrollment_no" in s:
-                enrol_val = s.get("enrollment_no")
-            if enrol_val:
-                m = re.search(r"(\d{4})$", str(enrol_val).strip())
-                if m:
-                    ser = m.group(1)
-                    serials.append(ser)
-                    sheet_serials[idx] = ser
+        # 3a. Batch cohort-year plausibility check (COHORT_OUTLIER)
+        if len(sheet_cohorts) >= 5:
+            coh_counts = Counter(sheet_cohorts.values())
+            dom_yr, dom_cnt = coh_counts.most_common(1)[0]
+            if (dom_cnt / float(len(sheet_cohorts))) >= 0.60:
+                for idx, yr in sheet_cohorts.items():
+                    if yr > dom_yr or yr < (dom_yr - 4):
+                        self._add_sheet_reason(updated_sheets[idx], "COHORT_OUTLIER")
 
+        # 3b. Batch roll plausibility check (ROLL_OUTLIER)
+        serials = list(sheet_serials.values())
+        lead_ratio = 0.0
+        top_digit = ""
+        med_tail = 0
+        max_cluster_dev = 0
+        use_cluster_check = len(serials) >= 5
         if len(serials) >= 3:
             leading_digits = [ser[0] for ser in serials]
-            lead_counts = Counter(leading_digits)
-            top_digit, top_count = lead_counts.most_common(1)[0]
+            top_digit, top_count = Counter(leading_digits).most_common(1)[0]
             lead_ratio = top_count / float(len(serials))
+        if use_cluster_check:
+            sorted_tails = sorted(int(ser) for ser in serials)
+            n_t = len(sorted_tails)
+            med_tail = sorted_tails[n_t // 2]
+            q1 = sorted_tails[n_t // 4]
+            q3 = sorted_tails[(3 * n_t) // 4]
+            max_cluster_dev = max(200, int(round(3.0 * (q3 - q1))))
 
+        if len(serials) >= 3 or roll_range:
             for idx, ser in sheet_serials.items():
                 is_outlier = False
-                if lead_ratio >= 0.90 and ser[0] != top_digit:
+                if len(serials) >= 3 and lead_ratio >= 0.90 and ser[0] != top_digit:
                     is_outlier = True
-                if roll_range and len(roll_range) == 2:
-                    try:
-                        val_int = int(ser)
+                try:
+                    val_int = int(ser)
+                except ValueError:
+                    val_int = None
+                if val_int is not None:
+                    if use_cluster_check and abs(val_int - med_tail) > max_cluster_dev:
+                        is_outlier = True
+                    if roll_range and len(roll_range) == 2:
                         if val_int < roll_range[0] or val_int > roll_range[1]:
                             is_outlier = True
-                    except ValueError:
-                        pass
                 if is_outlier:
                     self._add_sheet_reason(updated_sheets[idx], "ROLL_OUTLIER")
-                    if "enrolment" in updated_sheets[idx] and isinstance(updated_sheets[idx]["enrolment"], dict):
-                        e_reasons = updated_sheets[idx]["enrolment"].setdefault("review_reasons", [])
-                        if "ROLL_OUTLIER" not in e_reasons:
-                            e_reasons.append("ROLL_OUTLIER")
 
         # 4. Optional roster check
         roster_set: Optional[Set[str]] = set(roster) if roster else None
@@ -217,18 +256,9 @@ class BatchReviewManager:
 
         if roster_set is not None:
             for s in updated_sheets:
-                enrol_val = None
-                if "enrolment" in s and isinstance(s["enrolment"], dict):
-                    enrol_val = s["enrolment"].get("value")
-                elif "pred_enrol" in s:
-                    enrol_val = s.get("pred_enrol")
-
-                enrol_str = str(enrol_val).strip() if enrol_val is not None else ""
-                if enrol_str:
-                    if enrol_str in roster_set:
-                        seen_roster_entries.add(enrol_str)
-                    else:
-                        self._add_sheet_reason(s, "READ_NOT_IN_ROSTER")
+                enrol_str = self._extract_enrol_str(s)
+                if enrol_str and enrol_str in roster_set:
+                    seen_roster_entries.add(enrol_str)
                 else:
                     self._add_sheet_reason(s, "READ_NOT_IN_ROSTER")
 
@@ -236,24 +266,30 @@ class BatchReviewManager:
         else:
             missing_from_batch = []
 
-        # 4. Finalize per-sheet rescan_recommended vs needs_review
+        # 5. Finalize per-sheet rescan_recommended vs needs_review
         flagged_count = 0
         rescan_count = 0
+        n_sheets = len(updated_sheets)
 
         for s in updated_sheets:
             reasons = self._get_sheet_reasons(s)
             rescan, review, clean_reasons = classify_flags(reasons)
-
-            s["rescan_recommended"] = rescan
-            s["needs_review"] = review
-            s["review_reasons"] = clean_reasons
-
-            if "enrolment" in s and isinstance(s["enrolment"], dict):
+            if (not rescan) and self._is_batch_corroborated_low_conf(s, clean_reasons, n_sheets):
+                clean_reasons = []
+                review = False
+                if "enrolment" in s and isinstance(s["enrolment"], dict):
+                    s["enrolment"]["review_reasons"] = []
+                    s["enrolment"]["needs_review"] = False
+            elif "enrolment" in s and isinstance(s["enrolment"], dict):
                 e_reasons = s["enrolment"].get("review_reasons", [])
                 e_rescan, e_review, e_clean = classify_flags(e_reasons)
                 s["enrolment"]["rescan_recommended"] = e_rescan
                 s["enrolment"]["needs_review"] = e_review
                 s["enrolment"]["review_reasons"] = e_clean
+
+            s["rescan_recommended"] = rescan
+            s["needs_review"] = review
+            s["review_reasons"] = clean_reasons
 
             if "alignment" in s and isinstance(s["alignment"], dict):
                 a_reasons = s["alignment"].get("review_reasons", [])

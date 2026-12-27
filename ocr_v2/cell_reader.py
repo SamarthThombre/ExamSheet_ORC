@@ -123,6 +123,7 @@ def is_digit_like_qcell(s: str) -> bool:
         "S": "5", "s": "5",
         "I": "1", "l": "1", "|": "1", "L": "1",
         "g": "9",
+        **({"i": "1"} if "+" in s_stripped else {}),
     })
     s_mapped = s_stripped.translate(lookalike_map)
     if re.search(r"[A-Za-z]{2,}", s_mapped):
@@ -465,9 +466,12 @@ def parse_question_cell_m7(
         flags.append("LOW_CONFIDENCE")
 
     s = str(raw_text or "").strip()
-    if not s or re.fullmatch(r"[-—–一._]{1,4}", s) or s in ("Nil", "nil", "NIL", "N/A", "na"):
+    is_explicit_dash = bool(s and re.fullmatch(r"[-—–一._]{1,4}", s))
+    if not s or is_explicit_dash or s in ("Nil", "nil", "NIL", "N/A", "na"):
         if visual_fraction_detected:
             return 0.5, conf, flags + ["SUGGESTED_FRACTION"], 0.5
+        if is_explicit_dash and "LOW_CONFIDENCE" in flags:
+            flags = [f for f in flags if f != "LOW_CONFIDENCE"]
         flags.append("EMPTY_CELL")
         return None, conf, flags, None
 
@@ -504,6 +508,7 @@ def parse_question_cell_m7(
         "I": "1", "l": "1", "|": "1", "L": "1",
         "g": "9",
         ":": ".", "\u00b7": ".", "\u3002": ".",
+        **({"i": "1"} if "+" in s else {}),
     })
     cleaned = s.translate(trans).strip()
     if s in ("l", "I", "|") and "UNCERTAIN_READ" not in flags:
@@ -675,6 +680,10 @@ def check_unreadable_signals(
     std_val = float(np.std(inner)) if inner.size > 0 else 0.0
     med_val = float(np.median(inner)) if inner.size > 0 else 255.0
     dark_ink_ratio = float(np.sum(inner < (med_val - 35.0))) / float(max(1, inner.size)) if inner.size > 0 else 0.0
+
+    # Explicit blank dashes (e.g. '一' / '—') normalized to EMPTY_CELL without LOW_CONFIDENCE should stay clean blanks
+    if "EMPTY_CELL" in parse_flags and "LOW_CONFIDENCE" not in parse_flags:
+        return {"empty_or_unparseable": False, "low_contrast": False, "decoder_disagree": False, "low_top2_margin": False, "zero_on_blank": False, "combined_flag": False}
 
     sig_unparse = any(f in ("PARSE_FAILED", "OUT_OF_RANGE", "NON_HALF_MULTIPLE") for f in parse_flags)
     sig_contrast = std_val < min_std

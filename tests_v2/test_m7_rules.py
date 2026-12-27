@@ -596,4 +596,82 @@ def test_v282_slim_header_batch_lazy_fallback():
     assert res_fb["total_marks"]["value"] == 45
 
 
+def test_v283_leading_alpha_and_border_gt_fixes():
+    from unittest.mock import MagicMock
+    from ocr_v2.reader import BatchedONNXReader, parse_grand_total_m7, parse_subject_code_shape_grammar
+
+    # Leading-alpha corruption must be rejected with UNMAPPED_ALPHA, never truncated to single digit
+    for bad_gt in ("G8", "G2", "G9", "12G", "G48"):
+        res_bad = parse_grand_total_m7(bad_gt, conf=0.95)
+        assert res_bad["value"] is None, f"Expected None for {bad_gt!r}, got {res_bad}"
+        assert "UNMAPPED_ALPHA" in res_bad["flags"]
+        assert "needs_review" in res_bad["flags"]
+
+    # Valid unambiguous 'S'->'5' / 's'->'5' still parse cleanly
+    for ok_gt, exp_v in [("S8", 58), ("S9", 59), ("4s", 45)]:
+        res_ok = parse_grand_total_m7(ok_gt, conf=0.92)
+        assert res_ok["value"] == exp_v, f"Expected {exp_v} for {ok_gt!r}, got {res_ok}"
+
+    # Subject Code unambiguous 'Q'->'2', 'D'->'0' lookalikes
+    for raw_sc, exp_sc in [("CTQOOOQT", "CT20002"), ("CT200D2T", "CT20002"), ("CTQO302T", "CT20302")]:
+        got_sc, ok_sc = parse_subject_code_shape_grammar(raw_sc)
+        assert ok_sc and got_sc == exp_sc, f"Failed {raw_sc!r}: {(got_sc, ok_sc)}"
+
+    # Right-border OUT_OF_RANGE ('631') triggers border-stripped lazy fallback crop
+    reader = BatchedONNXReader.__new__(BatchedONNXReader)
+    calls = []
+
+    def fake_predict(imgs):
+        calls.append([tuple(im.shape) for im in imgs])
+        if len(imgs) == 3:
+            return [
+                {"rec_text": "0801CA251099", "rec_score": 0.99},
+                {"rec_text": "CT20302", "rec_score": 0.99},
+                {"rec_text": "631", "rec_score": 0.92},
+            ]
+        return [{"rec_text": "63", "rec_score": 0.95}]
+
+    reader.model = MagicMock()
+    reader.model.predict.side_effect = fake_predict
+    reader.prepare_enrolment_strip = MagicMock(return_value=(np.zeros((32, 320, 3), dtype=np.uint8), 1.0))
+    reader.prepare_subject_strip = MagicMock(return_value=np.zeros((32, 320, 3), dtype=np.uint8))
+
+    gt_mock = np.full((60, 260, 3), 245, dtype=np.uint8)
+    gt_mock[:, 252:255] = 20  # Simulated right box wall
+    res_gt = reader.read_header_batch(
+        enrol_crop=np.zeros((60, 500, 3), dtype=np.uint8),
+        format_config={"fields": {"enrollment_no": {"pattern": r"^0801[A-Z]{2}\d{6}$"}}},
+        subj_m7_crop=np.zeros((60, 400, 3), dtype=np.uint8),
+        gt_crop=gt_mock,
+        extract_total_marks=True,
+        use_m7=True,
+    )
+    assert len(calls) == 2 and len(calls[1]) == 1
+    assert res_gt["total_marks"]["value"] == 63
+
+
+def test_v283_qcell_addition_paren_dot_and_blank_dash():
+    from ocr_v2.cell_reader import check_unreadable_signals, is_digit_like_qcell, parse_question_cell_m7
+
+    assert is_digit_like_qcell("11+oi") is True
+    v_add, _, fl_add, _ = parse_question_cell_m7("11+oi", conf=0.90)
+    assert v_add == 12.0 and not fl_add
+
+    # 'in' without '+' stays unreadable/non-numeric
+    assert parse_question_cell_m7("in", conf=0.90)[0] is None
+
+    # Trailing ')' like '1)' must NOT be stripped silently to 1.0
+    v_par, _, fl_par, _ = parse_question_cell_m7("1)", conf=0.90)
+    assert v_par is None and "PARSE_FAILED" in fl_par
+
+    # Explicit dash blank ('一', '—') suppresses LOW_CONFIDENCE & UNCERTAIN_READ
+    crop_blank = np.full((60, 120, 3), 240, dtype=np.uint8)
+    for dash in ("一", "—"):
+        v_d, _, fl_d, _ = parse_question_cell_m7(dash, conf=0.30)
+        assert v_d is None and fl_d == ["EMPTY_CELL"]
+        sigs = check_unreadable_signals(crop_blank, v_d, fl_d, 0.30)
+        assert sigs["combined_flag"] is False
+
+
+
 

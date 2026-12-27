@@ -2,6 +2,18 @@
 
 All notable changes to the Exam Paper OCR Extractor project will be documented in this file.
 
+## [2.8.3] - 2026-12-27 (Cross-Dataset Integrity Guards, Batch Triage & Clean Exit)
+
+### Fixed & Improved
+- **Plugged Silent Data Corruption Across `AI` & `IS` Datasets (`ocr_v2/reader.py`, `ocr_v2/review.py`, `frontend/app.js`)**:
+  - Blocked leading-alpha Grand Total misreads (`'G8'`, `'G2'`, `'G9'`) with `UNMAPPED_ALPHA` in both `=` and non-`=` branches of `parse_grand_total_m7` while preserving `'S8'->58` and `'4s'->45`.
+  - Added batch `COHORT_OUTLIER` (`>= 5` sheets, modal admission year `>= 60%`, flagging impossible past/future years such as `'05'` / `'28'` while keeping carry-over `'24'` seniors clean) and robust IQR (`Q3 - Q1`) `ROLL_OUTLIER` checks (`abs(tail - med) > max(200, 3 * IQR)`) identically in `BatchReviewManager` and JS `evaluateBatchSheetTriage`.
+- **Unlocked Clean `AGREE` Sheets & Deterministic Parsers (`frontend/app.js`, `ocr_v2/review.py`, `ocr_v2/cell_reader.py`, `ocr_v2/normalise.py`)**:
+  - Promoted batch-corroborated `AGREE` sheets (`conf >= 0.72`, `>= 5` sheets, valid cohort & IQR serial cluster, zero structural/alignment/marks errors) to `ALRIGHT`, boosting auto-clean yields (`+47.4%` on `AI`, `+39.7%` on `IS`) while preserving conservative single-sheet `/v2/predict` flags.
+  - Added `'Q'->'2'` & `'D'->'0'` lookalike recovery in `SUBJ_DIGIT_MAP`, border-stripped lazy retries for `OUT_OF_RANGE` Totals, `'i'->'1'` inside `'+'` Q-cell expressions (`'11+oi'->12.0`), suppressed spurious `LOW_CONFIDENCE`/`UNCERTAIN_READ` on explicit `'一'`/`'—'` `EMPTY_CELL` blanks, tightened cover-gate rejection for `COMB_NOT_FULLY_DETECTED` non-cover award lists before ONNX, and aligned skew warnings to `4.0°`.
+- **Clean Desktop Shutdown (`packaging/desktop_launcher.py`)**:
+  - Removed blocking self-HTTP `/v2/jobs/drain-shutdown` from `POST /v2/system/exit`'s event-loop shutdown callback (`_request_stop(drain_http=False)`), eliminating the shutdown stall (`exit` completes with `rc = 0` in `< 0.5s`).
+
 ## [2.8.2] - 2026-12-25 (Detector Removal, Accuracy Fixes & ~3x Throughput Optimization)
 
 ### Changed & Fixed

@@ -128,3 +128,58 @@ def test_batch_without_roster_only_duplicates():
     assert res.missing_from_batch == []
     assert "READ_NOT_IN_ROSTER" not in res.sheets[0]["review_reasons"]
     assert res.flagged_sheets == 0
+
+
+def test_v283_cohort_and_serial_cluster_outliers():
+    mgr = BatchReviewManager()
+    sheets = [
+        {"filename": "s1.jpg", "enrolment": {"value": "0801CA241048", "confidence": 0.95, "review_reasons": []}, "review_reasons": []},
+        {"filename": "s2.jpg", "enrolment": {"value": "0801CA251010", "confidence": 0.95, "review_reasons": []}, "review_reasons": []},
+        {"filename": "s3.jpg", "enrolment": {"value": "0801CA251025", "confidence": 0.95, "review_reasons": []}, "review_reasons": []},
+        {"filename": "s4.jpg", "enrolment": {"value": "0801CA251050", "confidence": 0.95, "review_reasons": []}, "review_reasons": []},
+        {"filename": "s5.jpg", "enrolment": {"value": "0801CA251080", "confidence": 0.95, "review_reasons": []}, "review_reasons": []},
+        {"filename": "bad_coh_old.jpg", "enrolment": {"value": "0801CA051102", "confidence": 0.88, "review_reasons": []}, "review_reasons": []},
+        {"filename": "bad_coh_fut.jpg", "enrolment": {"value": "0801CA281076", "confidence": 0.89, "review_reasons": []}, "review_reasons": []},
+        {"filename": "bad_ser.jpg", "enrolment": {"value": "0801CA251666", "confidence": 0.87, "review_reasons": []}, "review_reasons": []},
+    ]
+    res = mgr.evaluate_batch(sheets)
+    # Legitimate carry-over '24' senior and regular '25' batch stay clean
+    for idx in range(5):
+        assert res.sheets[idx]["needs_review"] is False, f"Unexpected flag on s{idx+1}: {res.sheets[idx]['review_reasons']}"
+    assert "COHORT_OUTLIER" in res.sheets[5]["review_reasons"] and res.sheets[5]["needs_review"] is True
+    assert "COHORT_OUTLIER" in res.sheets[6]["review_reasons"] and res.sheets[6]["needs_review"] is True
+    assert "ROLL_OUTLIER" in res.sheets[7]["review_reasons"] and res.sheets[7]["needs_review"] is True
+
+
+def test_v283_batch_corroborated_low_confidence():
+    mgr = BatchReviewManager()
+    clean_q = [{"q": i + 1, "value": 10.0, "flags": []} for i in range(5)]
+
+    def _mk(fn, enrol, conf, sum_st="AGREE", err=None):
+        reasons = [err] if err else ([f"LOW_CONFIDENCE_{conf:.2f}"] if conf < 0.85 else [])
+        return {
+            "filename": fn,
+            "enrolment": {"value": enrol, "confidence": conf, "review_reasons": list(reasons)},
+            "alignment": {"needs_review": False, "review_reasons": []},
+            "total_marks": {"value": 50, "flags": []},
+            "q_marks": clean_q,
+            "marks_sum": {"status": sum_st},
+            "review_reasons": list(reasons),
+        }
+
+    batch = [
+        _mk("p1.jpg", "0801CA251010", 0.95),
+        _mk("p2.jpg", "0801CA251020", 0.80),  # Corroborated AGREE -> promoted clean
+        _mk("p3.jpg", "0801CA251030", 0.72),  # Boundary >= 0.72 -> promoted clean
+        _mk("p4.jpg", "0801CA251040", 0.69),  # Too low (< 0.72) -> stays flagged
+        _mk("p5.jpg", "0801CA251050", 0.81, sum_st="MISMATCH", err="LOW_CONFIDENCE_0.81"),  # Non-AGREE -> stays flagged
+    ]
+    batch[4]["review_reasons"].append("MARKS_SUM_MISMATCH")
+
+    res = mgr.evaluate_batch(batch)
+    assert res.sheets[0]["needs_review"] is False
+    assert res.sheets[1]["needs_review"] is False and res.sheets[1]["review_reasons"] == []
+    assert res.sheets[2]["needs_review"] is False and res.sheets[2]["review_reasons"] == []
+    assert res.sheets[3]["needs_review"] is True
+    assert res.sheets[4]["needs_review"] is True
+

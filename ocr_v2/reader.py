@@ -812,7 +812,11 @@ class BatchedONNXReader:
                 or "LHS_RHS_DIFF_RECOVERED" in tm_res_p1.get("flags", [])
             ):
                 lazy_gt_idx = len(lazy_inputs)
-                lazy_inputs.append(gt_crop[:, subcrop_x:])
+                sub_gt = gt_crop[:, subcrop_x:]
+                if "OUT_OF_RANGE" in tm_res_p1.get("flags", []):
+                    from ocr_v2.cell_reader import apply_crop_remedy
+                    sub_gt = apply_crop_remedy(sub_gt, remove_border=True)
+                lazy_inputs.append(sub_gt)
 
         lazy_preds = list(self.model.predict(lazy_inputs)) if lazy_inputs else []
 
@@ -1075,7 +1079,10 @@ def parse_grand_total_m7(
         }
 
     s_clean = re.sub(r"[^\x00-\x7F]+$", "", s).strip()
-    m_single_alpha = re.fullmatch(r"\s*\d\s*([A-Za-z]+)\s*", s_clean) if "=" not in s_clean else None
+    m_single_alpha = (
+        re.fullmatch(r"\s*\d\s*([A-Za-z]+)\s*", s_clean)
+        or re.fullmatch(r"\s*([A-Za-z]+)\s*\d\s*", s_clean)
+    ) if "=" not in s_clean else None
     if m_single_alpha and re.sub(r"[OoSs]", "", m_single_alpha.group(1)):
         return {
             "value": None,
@@ -1243,6 +1250,15 @@ def parse_grand_total_m7(
         }
 
     s_mapped = re.sub(r"[\(\)\[\]\{\}]", "", s_norm).translate(RHS_LOOKALIKE_MAP)
+    if re.search(r"[A-Za-z]", s_mapped):
+        return {
+            "value": None,
+            "suggestion": None,
+            "raw_text": raw_text,
+            "confidence": round(float(conf), 4),
+            "flags": ["NON_NUMERIC", "UNMAPPED_ALPHA", "needs_review"],
+            "rescan_recommended": False,
+        }
     m_all = re.findall(r"\d+(?:\.\d+)?", s_mapped)
     if not m_all:
         return {
@@ -1321,9 +1337,9 @@ def parse_grand_total_m7(
 # 'Z'->'2' (20 DEV), 'z'->'2' (51 DEV), 'E'->'3' (26 DEV), 'A'->'4' (9 DEV), 'h'->'4' (57 DEV),
 # 'S'->'5' (28 DEV), 's'->'5' (9 DEV), 'G'->'6' (9 DEV), 'g'->'9' (57 DEV)
 SUBJ_DIGIT_MAP = str.maketrans({
-    "O": "0", "o": "0", "C": "0", "U": "0",
+    "O": "0", "o": "0", "C": "0", "U": "0", "D": "0",
     "I": "1", "l": "1", "i": "1", "t": "1", "L": "1", "J": "1", "T": "1",
-    "Z": "2", "z": "2",
+    "Z": "2", "z": "2", "Q": "2",
     "E": "3",
     "A": "4", "h": "4",
     "S": "5", "s": "5",

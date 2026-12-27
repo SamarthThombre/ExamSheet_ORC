@@ -298,6 +298,12 @@
       if (upper.startsWith('ROLL_OUT_OF_RANGE')) {
         return 'Roll number looks outside usual range';
       }
+      if (upper.startsWith('COHORT_OUTLIER')) {
+        return 'Admission year in roll number looks unusual';
+      }
+      if (upper.startsWith('ROLL_OUTLIER')) {
+        return 'Roll serial number looks unusual for this batch';
+      }
       if (upper.startsWith('INVALID_PREFIX') || upper.startsWith('PREFIX_')) {
         return 'Roll number prefix looks wrong';
       }
@@ -392,6 +398,8 @@
       if (
         upper.startsWith('DUPLICATE_ENROLMENT') ||
         upper.startsWith('ROLL_OUT_OF_RANGE') ||
+        upper.startsWith('COHORT_OUTLIER') ||
+        upper.startsWith('ROLL_OUTLIER') ||
         upper.startsWith('INVALID_PREFIX') ||
         upper.startsWith('PREFIX_') ||
         upper.startsWith('LOW_CONFIDENCE') ||
@@ -518,7 +526,7 @@
     const reasons = Array.isArray(sheet.review_reasons) ? sheet.review_reasons : [];
     if (reasons.some(r => {
       const u = String(r || '').toUpperCase();
-      return u === 'DUPLICATE_ENROLMENT' || u === 'READ_NOT_IN_ROSTER' || u === 'OUT_OF_RANGE' || u === 'MARKS_SUM_MISMATCH';
+      return u === 'DUPLICATE_ENROLMENT' || u === 'READ_NOT_IN_ROSTER' || u === 'COHORT_OUTLIER' || u === 'ROLL_OUTLIER' || u === 'OUT_OF_RANGE' || u === 'MARKS_SUM_MISMATCH';
     })) {
       return 'CHECK';
     }
@@ -1913,6 +1921,256 @@
     return assemblePdfObjects(objs);
   }
 
+  function computeSheetSumBadge(sheet) {
+    const qVals = [1, 2, 3, 4, 5].map(n => parseMarkNum(sheet[`q${n}`]));
+    const hasAnyQ = qVals.some(v => v !== null);
+    const tot = parseMarkNum(sheet.final_total_marks);
+    if (!hasAnyQ || tot === null) return null;
+
+    const sum = qVals.reduce((acc, v) => acc + (v || 0), 0);
+    const roundedSum = Math.floor(sum + 0.5);
+    const sumLabel = Number.isInteger(sum) ? String(sum) : sum.toFixed(1);
+    const totIsInt = Math.abs(tot - Math.round(tot)) < 0.01;
+
+    if (Math.abs(sum - tot) < 0.01 || Math.abs(roundedSum - tot) < 0.01) {
+      return { cls: 'sum-pill-ok', text: `Σ=${sumLabel} ✓`, title: `Q1–Q5 sum (${sumLabel}) matches Total (${tot})` };
+    }
+    if (totIsInt && (Math.abs((tot - roundedSum) - 1) < 0.01 || Math.abs((tot - roundedSum) - 2) < 0.01)) {
+      const diff = Math.round(tot - roundedSum);
+      return { cls: 'sum-pill-grace', text: `Σ=${sumLabel} (+${diff})`, title: `Possible +${diff} grace marks (sum ${sumLabel} vs Total ${tot})` };
+    }
+    return { cls: 'sum-pill-bad', text: `Σ=${sumLabel} ≠ ${tot}`, title: `Mismatch: Q1–Q5 sum (${sumLabel}) vs Total (${tot})` };
+  }
+
+  function evaluateBatchSheetTriage(sheets, opts = {}) {
+    const list = Array.isArray(sheets) ? sheets : [];
+    const rosterList = Array.isArray(opts.rosterList) ? opts.rosterList : [];
+    const rosterDetails = opts.rosterDetails || {};
+    const declaredSubjectCode = opts.declaredSubjectCode || '';
+    const maxPerQ = opts.maxPerQ || 14;
+
+    // 1. Collect roll duplicates, cohort admission years, and 4-digit serials
+    const rollMap = new Map();
+    const cohortCounts = new Map();
+    let totalCohorts = 0;
+    const sheetCohorts = new Map();
+    const sheetTails = new Map();
+    const leadCounts = new Map();
+    const tailNums = [];
+
+    list.forEach(sheet => {
+      if (!Array.isArray(sheet.review_reasons)) sheet.review_reasons = [];
+      if (!Array.isArray(sheet.original_review_reasons)) {
+        sheet.original_review_reasons = [...sheet.review_reasons];
+      }
+      const roll = String(sheet.final_enrolment || '').trim().toUpperCase();
+      if (!roll || roll === 'UNKNOWN' || roll === 'NONE') return;
+
+      if (!rollMap.has(roll)) rollMap.set(roll, []);
+      rollMap.get(roll).push(sheet);
+
+      const mCoh = roll.match(/^[0-9A-Z]{6}(\d{2})(\d{4})$/);
+      if (mCoh) {
+        const yr = parseInt(mCoh[1], 10);
+        const tailNum = parseInt(mCoh[2], 10);
+        sheetCohorts.set(sheet, yr);
+        cohortCounts.set(yr, (cohortCounts.get(yr) || 0) + 1);
+        totalCohorts++;
+        sheetTails.set(sheet, { lead: mCoh[2][0], num: tailNum });
+        leadCounts.set(mCoh[2][0], (leadCounts.get(mCoh[2][0]) || 0) + 1);
+        tailNums.push(tailNum);
+      } else {
+        const mSer = roll.match(/(\d{4})$/);
+        if (mSer) {
+          const tailNum = parseInt(mSer[1], 10);
+          sheetTails.set(sheet, { lead: mSer[1][0], num: tailNum });
+          leadCounts.set(mSer[1][0], (leadCounts.get(mSer[1][0]) || 0) + 1);
+          tailNums.push(tailNum);
+        }
+      }
+    });
+
+    // Cohort-year plausibility (require >= 5 cohorts & >= 60% modal year)
+    let domYr = null;
+    if (totalCohorts >= 5) {
+      let topCnt = 0;
+      cohortCounts.forEach((cnt, yr) => {
+        if (cnt > topCnt) {
+          topCnt = cnt;
+          domYr = yr;
+        }
+      });
+      if (topCnt / totalCohorts < 0.60) domYr = null;
+    }
+
+    // Serial leading-digit + cluster outlier detection
+    let topLead = null;
+    let leadRatio = 0;
+    if (tailNums.length >= 3) {
+      let topLeadCnt = 0;
+      leadCounts.forEach((cnt, d) => {
+        if (cnt > topLeadCnt) {
+          topLeadCnt = cnt;
+          topLead = d;
+        }
+      });
+      leadRatio = topLeadCnt / tailNums.length;
+    }
+    let useCluster = false;
+    let medTail = 0;
+    let maxClusterDev = 200;
+    if (tailNums.length >= 5) {
+      useCluster = true;
+      const sorted = [...tailNums].sort((a, b) => a - b);
+      const nT = sorted.length;
+      medTail = sorted[Math.floor(nT / 2)];
+      const q1 = sorted[Math.floor(nT / 4)];
+      const q3 = sorted[Math.floor((3 * nT) / 4)];
+      maxClusterDev = Math.max(200, Math.round(3.0 * (q3 - q1)));
+    }
+
+    // 2. Class Roster Reconciliation
+    const missingRosterRolls = [];
+    if (rosterList.length > 0) {
+      const foundRolls = new Set(
+        list.map(s => String(s.final_enrolment || '').trim().toUpperCase()).filter(Boolean)
+      );
+      rosterList.forEach(r => {
+        if (!foundRolls.has(r)) missingRosterRolls.push(r);
+      });
+    }
+
+    // 3. Per-sheet structural validation & batch-corroborated triage
+    let mismatchCount = 0;
+    let totalWithSubject = 0;
+    const declUp = String(declaredSubjectCode || '').trim().toUpperCase();
+
+    list.forEach(sheet => {
+      const roll = String(sheet.final_enrolment || '').trim().toUpperCase();
+      const isDup = Boolean(roll && rollMap.has(roll) && rollMap.get(roll).length > 1);
+      const isNotInRoster = Boolean(rosterList.length > 0 && roll && !rosterList.includes(roll));
+      const isUserVerified = sheet.verified_by_user === true || (sheet.verified_by_user === undefined && Boolean(sheet.is_confirmed));
+
+      const cohYr = sheetCohorts.get(sheet);
+      const isCohortOutlier = Boolean(!isUserVerified && domYr !== null && cohYr !== undefined && (cohYr > domYr || cohYr < domYr - 4));
+      const tailInfo = sheetTails.get(sheet);
+      const isRollOutlier = Boolean(
+        !isUserVerified && tailInfo && (
+          (tailNums.length >= 3 && leadRatio >= 0.90 && tailInfo.lead !== topLead) ||
+          (useCluster && Math.abs(tailInfo.num - medTail) > maxClusterDev)
+        )
+      );
+
+      const qCheckResults = [1, 2, 3, 4, 5].map(n => sanitizeAndValidateQMark(sheet[`q${n}`], maxPerQ));
+      const hasOutOfRangeQ = qCheckResults.some(res => !res.valid);
+      const sumBadge = computeSheetSumBadge(sheet);
+      const hasSumMismatch = Boolean(sumBadge && sumBadge.cls === 'sum-pill-bad');
+
+      const setReason = (code, active) => {
+        if (active && !sheet.review_reasons.includes(code)) {
+          sheet.review_reasons.push(code);
+        } else if (!active && sheet.review_reasons.includes(code)) {
+          sheet.review_reasons = sheet.review_reasons.filter(r => r !== code);
+        }
+      };
+
+      setReason('DUPLICATE_ENROLMENT', isDup);
+      setReason('READ_NOT_IN_ROSTER', isNotInRoster);
+      setReason('COHORT_OUTLIER', isCohortOutlier);
+      setReason('ROLL_OUTLIER', isRollOutlier);
+
+      const rInfo = (roll && rosterDetails[roll]) ? rosterDetails[roll] : {};
+      const sheetName = (sheet.student_name || rInfo.name || '').trim();
+      const sheetSubj = sheet.subject_code ? (sheet.subject_code.matched_code || sheet.subject_code.value || '') : '';
+      if (sheetSubj) {
+        totalWithSubject++;
+        if (declUp && sheetSubj.trim().toUpperCase() !== declUp) mismatchCount++;
+      }
+
+      const health = evaluateInspectorSheetHealth({
+        roll,
+        studentName: sheetName,
+        qRawValues: [1, 2, 3, 4, 5].map(n => sheet[`q${n}`]),
+        totalRaw: sheet.final_total_marks,
+        otherRolls: isDup ? [roll] : [],
+        rosterList,
+        declaredSubjectCode: declUp,
+        sheetSubjectCode: sheetSubj,
+        rescanRecommended: false,
+        isConfirmed: Boolean(sheet.is_confirmed),
+        maxPerQ,
+      });
+
+      if (sheet.is_confirmed) {
+        const liveReasons = [];
+        if (isDup) liveReasons.push('DUPLICATE_ENROLMENT');
+        if (isNotInRoster) liveReasons.push('READ_NOT_IN_ROSTER');
+        if (isCohortOutlier) liveReasons.push('COHORT_OUTLIER');
+        if (isRollOutlier) liveReasons.push('ROLL_OUTLIER');
+        if (hasOutOfRangeQ) liveReasons.push('OUT_OF_RANGE');
+        if (hasSumMismatch) liveReasons.push('MARKS_SUM_MISMATCH');
+        if (!health.isOk && liveReasons.length === 0 && health.reasons.length > 0) {
+          liveReasons.push(health.reasons[0]);
+        }
+        sheet.review_reasons = liveReasons;
+
+        const hasBlocking = isDup || isNotInRoster || isCohortOutlier || isRollOutlier || hasOutOfRangeQ || hasSumMismatch || !health.isOk || Boolean(sheet.rescan_recommended);
+        sheet.needs_review = hasBlocking;
+        sheet.verified_clean = !hasBlocking && isUserVerified;
+      } else {
+        setReason('OUT_OF_RANGE', hasOutOfRangeQ);
+        sheet.verified_clean = false;
+
+        const aReview = Boolean(sheet.alignment && sheet.alignment.needs_review);
+        const tmFlags = sheet.total_marks && Array.isArray(sheet.total_marks.flags) ? sheet.total_marks.flags : [];
+        const tmReview = tmFlags.includes('needs_review') ||
+          sheet.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW'));
+        const qReview = sheet.review_reasons.some(r => String(r).startsWith('Q_MARKS_REVIEW'));
+
+        const eReasons = sheet.enrolment && Array.isArray(sheet.enrolment.review_reasons) ? sheet.enrolment.review_reasons : [];
+        const eConf = sheet.enrolment && typeof sheet.enrolment.confidence === 'number' ? sheet.enrolment.confidence : 0;
+        const nonLowConfE = eReasons.filter(r => !/^LOW_CONFIDENCE_/.test(String(r || '')));
+        const onlyLowConfE = eReasons.length > 0 && nonLowConfE.length === 0 && eConf >= 0.72;
+        const hasExactAgreeMarks = Boolean(
+          (sheet.marks_sum && sheet.marks_sum.status === 'AGREE') ||
+          (health.isOk && health.qChecks.every(c => c.valid && c.num !== null) && health.totValid)
+        );
+        const corroboratedLowConf = Boolean(
+          list.length >= 5 &&
+          onlyLowConfE &&
+          !sheet.rescan_recommended &&
+          !aReview &&
+          !tmReview &&
+          !qReview &&
+          !isDup &&
+          !isNotInRoster &&
+          !isCohortOutlier &&
+          !isRollOutlier &&
+          !hasOutOfRangeQ &&
+          !hasSumMismatch &&
+          health.isOk &&
+          hasExactAgreeMarks
+        );
+
+        let eReview = Boolean(sheet.enrolment && sheet.enrolment.needs_review);
+        if (corroboratedLowConf) {
+          eReview = false;
+          sheet.review_reasons = sheet.review_reasons.filter(r => !/^LOW_CONFIDENCE_/.test(String(r || '')));
+        }
+
+        sheet.needs_review = eReview || aReview || tmReview || qReview || isDup || isNotInRoster || isCohortOutlier || isRollOutlier || hasOutOfRangeQ || hasSumMismatch || !health.isOk;
+        if (!health.isOk && sheet.review_reasons.length === 0 && health.reasons.length > 0) {
+          sheet.review_reasons.push(health.reasons[0]);
+        }
+      }
+    });
+
+    return {
+      missingRosterRolls,
+      batchConsensusMismatch: Boolean(totalWithSubject > 0 && declUp && (mismatchCount / totalWithSubject > 0.35)),
+    };
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       buildResultsCSV,
@@ -1929,6 +2187,8 @@
       PO_KEYS,
       sanitizeAndValidateQMark,
       evaluateInspectorSheetHealth,
+      computeSheetSumBadge,
+      evaluateBatchSheetTriage,
       getSheetDisplayStatus,
       compareSheetsByEnrolment,
       sortSheetsByEnrolmentAsc,
@@ -3381,117 +3641,14 @@
   // Batch Review Quality & Diagnostics Logic
   // ============================================================================
   function evaluateBatchLevelQuality() {
-    // 1. Identify duplicates
-    const rollMap = new Map();
-    state.processedSheets.forEach(sheet => {
-      if (!Array.isArray(sheet.review_reasons)) sheet.review_reasons = [];
-      if (!Array.isArray(sheet.original_review_reasons)) {
-        sheet.original_review_reasons = [...sheet.review_reasons];
-      }
-      const roll = (sheet.final_enrolment || '').trim().toUpperCase();
-      if (roll && roll !== 'UNKNOWN' && roll !== 'NONE') {
-        if (!rollMap.has(roll)) rollMap.set(roll, []);
-        rollMap.get(roll).push(sheet);
-      }
+    const summary = evaluateBatchSheetTriage(state.processedSheets, {
+      rosterList: state.rosterList || [],
+      rosterDetails: state.rosterDetails || {},
+      declaredSubjectCode: state.subjectCodeDeclared || '',
+      maxPerQ: 14,
     });
-
-    // 2. Class Roster Reconciliation (Optional)
-    state.missingRosterRolls = [];
-    if (state.rosterList.length > 0) {
-      const foundRolls = new Set(
-        state.processedSheets.map(s => (s.final_enrolment || '').trim().toUpperCase()).filter(Boolean)
-      );
-      state.missingRosterRolls = state.rosterList.filter(r => !foundRolls.has(r));
-    }
-
-    // 3. Update each sheet's live structural flags, verified state, and needs_review
-    state.processedSheets.forEach(sheet => {
-      const roll = (sheet.final_enrolment || '').trim().toUpperCase();
-      const isDup = Boolean(roll && rollMap.has(roll) && rollMap.get(roll).length > 1);
-      const isNotInRoster = Boolean(state.rosterList.length > 0 && roll && !state.rosterList.includes(roll));
-
-      const qCheckResults = [1, 2, 3, 4, 5].map(n => sanitizeAndValidateQMark(sheet[`q${n}`], 14));
-      const hasOutOfRangeQ = qCheckResults.some(res => !res.valid);
-      const sumBadge = computeSheetSumBadge(sheet);
-      const hasSumMismatch = Boolean(sumBadge && sumBadge.cls === 'sum-pill-bad');
-
-      const setReason = (code, active) => {
-        if (active && !sheet.review_reasons.includes(code)) {
-          sheet.review_reasons.push(code);
-        } else if (!active && sheet.review_reasons.includes(code)) {
-          sheet.review_reasons = sheet.review_reasons.filter(r => r !== code);
-        }
-      };
-
-      setReason('DUPLICATE_ENROLMENT', isDup);
-      setReason('READ_NOT_IN_ROSTER', isNotInRoster);
-
-      const rInfo = (roll && state.rosterDetails[roll]) ? state.rosterDetails[roll] : {};
-      const sheetName = (sheet.student_name || rInfo.name || '').trim();
-      const sheetSubj = sheet.subject_code ? (sheet.subject_code.matched_code || sheet.subject_code.value || '') : '';
-      const health = evaluateInspectorSheetHealth({
-        roll,
-        studentName: sheetName,
-        qRawValues: [1, 2, 3, 4, 5].map(n => sheet[`q${n}`]),
-        totalRaw: sheet.final_total_marks,
-        otherRolls: isDup ? [roll] : [],
-        rosterList: state.rosterList || [],
-        declaredSubjectCode: state.subjectCodeDeclared || '',
-        sheetSubjectCode: sheetSubj,
-        rescanRecommended: false,
-        isConfirmed: Boolean(sheet.is_confirmed),
-        maxPerQ: 14,
-      });
-
-      const isUserVerified = sheet.verified_by_user === true || (sheet.verified_by_user === undefined && Boolean(sheet.is_confirmed));
-
-      if (sheet.is_confirmed) {
-        // Prune stale initial OCR flags once edited/saved, keeping only unresolved structural issues
-        const liveReasons = [];
-        if (isDup) liveReasons.push('DUPLICATE_ENROLMENT');
-        if (isNotInRoster) liveReasons.push('READ_NOT_IN_ROSTER');
-        if (hasOutOfRangeQ) liveReasons.push('OUT_OF_RANGE');
-        if (hasSumMismatch) liveReasons.push('MARKS_SUM_MISMATCH');
-        if (!health.isOk && liveReasons.length === 0 && health.reasons.length > 0) {
-          liveReasons.push(health.reasons[0]);
-        }
-        sheet.review_reasons = liveReasons;
-
-        const hasBlocking = isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch || !health.isOk || Boolean(sheet.rescan_recommended);
-        sheet.needs_review = hasBlocking;
-        sheet.verified_clean = !hasBlocking && isUserVerified;
-      } else {
-        setReason('OUT_OF_RANGE', hasOutOfRangeQ);
-        sheet.verified_clean = false;
-        const eReview = Boolean(sheet.enrolment && sheet.enrolment.needs_review);
-        const aReview = Boolean(sheet.alignment && sheet.alignment.needs_review);
-        const tmFlags = sheet.total_marks && Array.isArray(sheet.total_marks.flags) ? sheet.total_marks.flags : [];
-        const tmReview = tmFlags.includes('needs_review') ||
-          sheet.review_reasons.some(r => String(r).startsWith('TOTAL_MARKS_REVIEW'));
-        const qReview = sheet.review_reasons.some(r => String(r).startsWith('Q_MARKS_REVIEW'));
-        sheet.needs_review = eReview || aReview || tmReview || qReview || isDup || isNotInRoster || hasOutOfRangeQ || hasSumMismatch || !health.isOk;
-        if (!health.isOk && sheet.review_reasons.length === 0 && health.reasons.length > 0) {
-          sheet.review_reasons.push(health.reasons[0]);
-        }
-      }
-    });
-
-    // 4. Subject Code Consensus Check
-    const declared = state.subjectCodeDeclared;
-    let mismatchCount = 0;
-    let totalWithSubject = 0;
-
-    state.processedSheets.forEach(s => {
-      const readSubj = s.subject_code ? (s.subject_code.matched_code || s.subject_code.value || '') : '';
-      if (readSubj) {
-        totalWithSubject++;
-        if (readSubj !== declared) {
-          mismatchCount++;
-        }
-      }
-    });
-
-    state.batchConsensusMismatch = totalWithSubject > 0 && (mismatchCount / totalWithSubject > 0.35);
+    state.missingRosterRolls = summary.missingRosterRolls;
+    state.batchConsensusMismatch = summary.batchConsensusMismatch;
   }
 
   // ============================================================================
@@ -4392,27 +4549,6 @@
       `;
       el.alertContainer.appendChild(banner);
     }
-  }
-
-  function computeSheetSumBadge(sheet) {
-    const qVals = [1, 2, 3, 4, 5].map(n => parseMarkNum(sheet[`q${n}`]));
-    const hasAnyQ = qVals.some(v => v !== null);
-    const tot = parseMarkNum(sheet.final_total_marks);
-    if (!hasAnyQ || tot === null) return null;
-
-    const sum = qVals.reduce((acc, v) => acc + (v || 0), 0);
-    const roundedSum = Math.floor(sum + 0.5);
-    const sumLabel = Number.isInteger(sum) ? String(sum) : sum.toFixed(1);
-    const totIsInt = Math.abs(tot - Math.round(tot)) < 0.01;
-
-    if (Math.abs(sum - tot) < 0.01 || Math.abs(roundedSum - tot) < 0.01) {
-      return { cls: 'sum-pill-ok', text: `Σ=${sumLabel} ✓`, title: `Q1–Q5 sum (${sumLabel}) matches Total (${tot})` };
-    }
-    if (totIsInt && (Math.abs((tot - roundedSum) - 1) < 0.01 || Math.abs((tot - roundedSum) - 2) < 0.01)) {
-      const diff = Math.round(tot - roundedSum);
-      return { cls: 'sum-pill-grace', text: `Σ=${sumLabel} (+${diff})`, title: `Possible +${diff} grace marks (sum ${sumLabel} vs Total ${tot})` };
-    }
-    return { cls: 'sum-pill-bad', text: `Σ=${sumLabel} ≠ ${tot}`, title: `Mismatch: Q1–Q5 sum (${sumLabel}) vs Total (${tot})` };
   }
 
   function statusRank(sheet) {

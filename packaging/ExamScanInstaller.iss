@@ -1,7 +1,7 @@
 ; Inno Setup 6 script for ExamScan OCR Desktop Edition
 
 #ifndef AppVersion
-  #define AppVersion "2.8.2"
+  #define AppVersion "2.8.3"
 #endif
 
 #define AppName "ExamScan OCR"

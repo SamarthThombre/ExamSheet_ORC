@@ -541,3 +541,63 @@ process.stdout.write(JSON.stringify({{
         doc.close()
 
 
+def test_v283_js_batch_triage_outliers_and_agree_promotion():
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("Node.js unavailable in environment")
+
+    app_js = (PROJECT_ROOT / "frontend" / "app.js").as_posix()
+    node_script = f"""
+const app = require({json.dumps(app_js)});
+const assert = require('assert');
+
+function mkSheet(id, roll, conf, tot = 50, qs = [10, 10, 10, 10, 10], sumSt = 'AGREE') {{
+  const reasons = conf < 0.85 ? [`LOW_CONFIDENCE_${{conf.toFixed(2)}}`] : [];
+  return {{
+    id,
+    filename: `p${{id}}.jpg`,
+    final_enrolment: roll,
+    final_total_marks: tot,
+    q1: qs[0], q2: qs[1], q3: qs[2], q4: qs[3], q5: qs[4],
+    enrolment: {{ value: roll, confidence: conf, needs_review: conf < 0.85, review_reasons: [...reasons] }},
+    alignment: {{ needs_review: false, review_reasons: [] }},
+    subject_code: {{ value: 'CT20302', matched_code: null }},
+    total_marks: {{ value: tot, flags: [] }},
+    marks_sum: {{ status: sumSt }},
+    needs_review: conf < 0.85,
+    rescan_recommended: false,
+    is_confirmed: false,
+    verified_by_user: false,
+    review_reasons: [...reasons],
+  }};
+}}
+
+const batch = [
+  mkSheet(1, '0801CA241048', 0.94), // legitimate senior carry-over '24'
+  mkSheet(2, '0801CA251010', 0.80), // clean AGREE + conf>=0.72 -> promoted ALRIGHT
+  mkSheet(3, '0801CA251020', 0.72), // boundary clean AGREE -> promoted ALRIGHT
+  mkSheet(4, '0801CA251030', 0.69), // below 0.72 -> CHECK
+  mkSheet(5, '0801CA051102', 0.88), // cohort outlier '05' -> CHECK (even at conf 0.88)
+  mkSheet(6, '0801CA251666', 0.87), // serial cluster outlier 1666 -> CHECK
+  mkSheet(7, '0801CA251040', 0.92),
+];
+
+app.evaluateBatchSheetTriage(batch, {{ declaredSubjectCode: 'CT20302' }});
+assert.strictEqual(app.getSheetDisplayStatus(batch[0], {{ declaredSubjectCode: 'CT20302' }}), 'ALRIGHT');
+assert.strictEqual(app.getSheetDisplayStatus(batch[1], {{ declaredSubjectCode: 'CT20302' }}), 'ALRIGHT');
+assert.strictEqual(app.getSheetDisplayStatus(batch[2], {{ declaredSubjectCode: 'CT20302' }}), 'ALRIGHT');
+assert.strictEqual(app.getSheetDisplayStatus(batch[3], {{ declaredSubjectCode: 'CT20302' }}), 'CHECK');
+assert.strictEqual(app.getSheetDisplayStatus(batch[4], {{ declaredSubjectCode: 'CT20302' }}), 'CHECK');
+assert.ok(batch[4].review_reasons.includes('COHORT_OUTLIER'));
+assert.strictEqual(app.getSheetDisplayStatus(batch[5], {{ declaredSubjectCode: 'CT20302' }}), 'CHECK');
+assert.ok(batch[5].review_reasons.includes('ROLL_OUTLIER'));
+assert.strictEqual(app.getSheetDisplayStatus(batch[6], {{ declaredSubjectCode: 'CT20302' }}), 'ALRIGHT');
+assert.ok(app.ReasonMapper.toPlainLanguage('COHORT_OUTLIER').includes('Admission year'));
+"""
+    res = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Node v2.8.3 triage test failed: {res.stderr}"
+
+
+

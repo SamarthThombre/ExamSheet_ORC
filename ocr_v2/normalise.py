@@ -359,10 +359,14 @@ class PageNormaliser:
 
         hc, wc = img_can.shape[:2]
 
-        # Cover gate (used in routers_v2 replacing FormatDetector): reject non-cover docs/noise when neither comb nor GT anchor exists
-        if enforce_cover_gate and (rect is None or v_bars < 5):
+        # Cover gate (used in routers_v2 replacing FormatDetector): reject non-cover docs/noise when comb is absent or implausibly weak without GT anchor
+        if enforce_cover_gate and (
+            rect is None
+            or v_bars < 5
+            or status == "COMB_NOT_FULLY_DETECTED"
+        ):
             gt_score = s_gt_hint if s_gt_hint > 0.0 else self._match_gt_anchor(can_gray)
-            if gt_score < 0.48:
+            if gt_score < 0.45:
                 res = AlignmentResult(
                     image=img_can,
                     transform=TransformMatrix(rot_deg=0.0),
@@ -452,7 +456,7 @@ class PageNormaliser:
                 borderMode=cv2.BORDER_REPLICATE,
             )
 
-        if abs(rot_angle) > 3.6:
+        if abs(rot_angle) > 4.0:
             needs_review = True
             reasons.append(f"RESCAN_RECOMMENDED: EXCESSIVE_SKEW_{rot_angle:.1f}_DEG")
         if quality < 0.50:

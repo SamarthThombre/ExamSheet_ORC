@@ -362,31 +362,38 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     stop_event = threading.Event()
     tray_app = None
 
-    def _request_stop() -> None:
+    def _request_stop(drain_http: bool = True) -> None:
         stop_event.set()
-        try:
-            req = urllib.request.Request(
-                f"{api_base_url}/v2/jobs/drain-shutdown",
-                method="POST",
-                headers={"X-API-Key": api_key},
-            )
-            urllib.request.urlopen(req, timeout=2.0).close()
-        except Exception:
-            pass
         server.should_exit = True
+
+        def _force_exit_watchdog() -> None:
+            time.sleep(0.6)
+            os._exit(0)
+
+        threading.Thread(target=_force_exit_watchdog, daemon=True).start()
+
         if tray_app is not None:
             try:
                 tray_app.stop()
             except Exception:
                 pass
 
-        def _force_exit_watchdog() -> None:
-            time.sleep(1.0)
-            os._exit(0)
+        if drain_http:
+            def _bg_drain() -> None:
+                try:
+                    req = urllib.request.Request(
+                        f"{api_base_url}/v2/jobs/drain-shutdown",
+                        method="POST",
+                        headers={"X-API-Key": api_key},
+                    )
+                    urllib.request.urlopen(req, timeout=1.0).close()
+                except Exception:
+                    pass
 
-        threading.Thread(target=_force_exit_watchdog, daemon=True).start()
+            threading.Thread(target=_bg_drain, daemon=True).start()
 
-    app.state.request_shutdown_fn = _request_stop
+    # /v2/system/exit already initiated shutdown on the event loop; avoid blocking it with self-HTTP calls
+    app.state.request_shutdown_fn = lambda: _request_stop(drain_http=False)
 
     def _notify_user(title: str, msg: str) -> None:
         if tray_app is not None:

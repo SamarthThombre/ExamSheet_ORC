@@ -125,3 +125,29 @@ def test_normaliser_grayscale_2d_and_tiny_inputs_safe():
     gt_t, _, _ = extract_total_crop_m7(tiny, "format_original")
     assert sc_t is not None and gt_t is None
 
+
+def test_v283_cover_gate_rejects_weak_award_list_grid_and_skew_cutoff():
+    norm = PageNormaliser(target_width=1600)
+
+    # Weak partial grid (<420px / quality <0.38) mimicking an award-list table header without valid GT anchor
+    award = np.full((2200, 1600, 3), 245, dtype=np.uint8)
+    cv2.rectangle(award, (1050, 560), (1410, 625), (30, 30, 30), 2)
+    for x in range(1110, 1390, 60):
+        cv2.line(award, (x, 560), (x, 625), (30, 30, 30), 2)
+    for y in range(680, 1950, 55):
+        cv2.line(award, (120, y), (1490, y), (40, 40, 40), 1)
+    res_aw = norm.align_page(award, format_id="format_original", enforce_cover_gate=True)
+    assert res_aw.is_valid_cover is False
+    assert "SHEET_NOT_RECOGNISED" in res_aw.review_reasons
+
+    # 3.7 deg slight tilt must not emit EXCESSIVE_SKEW (cutoff aligned to 4.0 deg), while 4.5 deg does
+    mild = _draw_synthetic_comb_sheet(angle_deg=3.7, line_bgr=(25, 25, 25))
+    res_mild = norm.align_page(mild, format_id="format_original", enforce_cover_gate=True)
+    assert res_mild.is_valid_cover is True
+    assert not any("EXCESSIVE_SKEW" in r for r in res_mild.review_reasons)
+
+    heavy = _draw_synthetic_comb_sheet(angle_deg=4.5, line_bgr=(25, 25, 25))
+    res_heavy = norm.align_page(heavy, format_id="format_original", enforce_cover_gate=True)
+    assert any("EXCESSIVE_SKEW" in r for r in res_heavy.review_reasons)
+
+
